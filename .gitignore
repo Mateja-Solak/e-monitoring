@@ -218,3 +218,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Project-specific secrets / credentials
+credentials.json
+*.pem
+*.key
+*.crt
+config.local.*

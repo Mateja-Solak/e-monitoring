@@ -1,0 +1,1 @@
+# Dodati zavisnosti projekta ovde (npr. paramiko, flask, sqlalchemy...)
