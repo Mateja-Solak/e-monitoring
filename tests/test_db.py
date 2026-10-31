@@ -31,6 +31,7 @@ def test_make_engine_creates_all_tables(engine):
         "failover_pairs",
         "events",
         "traffic_samples",
+        "credentials",
     }
 
 

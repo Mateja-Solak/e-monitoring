@@ -5,3 +5,4 @@ ncclient==0.7.1
 pytest==9.2.0
 SQLAlchemy>=2.0
 platformdirs
+cryptography>=41
