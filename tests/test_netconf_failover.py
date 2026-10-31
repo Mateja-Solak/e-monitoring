@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from drivers.base import DriverConnectionError, DriverError
+from drivers.base import DriverConnectionError, DriverError, DriverNotSupportedError
 from drivers.netconf import NetconfDriver
 
 ROUTE_PRESENT_XML = (
@@ -19,24 +19,42 @@ ROUTE_ABSENT_XML = (
 )
 
 
-def make_driver_with_session(server_capabilities):
-    driver = NetconfDriver(host="81.93.69.126", username="admin", password="pass")
+def make_driver_with_session(server_capabilities, destination_network="172.16.2.0/24", next_hop="10.0.13.2"):
+    driver = NetconfDriver(
+        host="81.93.69.126",
+        username="admin",
+        password="pass",
+        destination_network=destination_network,
+        next_hop=next_hop,
+    )
     driver._session = MagicMock()
     driver._session.server_capabilities = server_capabilities
     return driver
 
 
 def test_apply_failover_without_connection_raises():
-    driver = NetconfDriver(host="81.93.69.126", username="admin", password="pass")
+    driver = NetconfDriver(
+        host="81.93.69.126",
+        username="admin",
+        password="pass",
+        destination_network="172.16.2.0/24",
+        next_hop="10.0.13.2",
+    )
     with pytest.raises(DriverConnectionError, match="konekcija nije otvorena"):
-        driver.apply_failover("GigabitEthernet3", "172.16.2.0/24", "10.0.13.2")
+        driver.apply_failover("GigabitEthernet3")
+
+
+def test_apply_failover_without_route_config_raises_not_supported():
+    driver = make_driver_with_session([":candidate"], destination_network=None, next_hop=None)
+    with pytest.raises(DriverNotSupportedError):
+        driver.apply_failover("GigabitEthernet3")
 
 
 def test_apply_failover_uses_candidate_and_commit_when_supported():
     driver = make_driver_with_session([":candidate"])
     driver._session.get.return_value = MagicMock(data_xml=ROUTE_PRESENT_XML)
 
-    assert driver.apply_failover("GigabitEthernet3", "172.16.2.0/24", "10.0.13.2") is True
+    assert driver.apply_failover("GigabitEthernet3") is True
 
     driver._session.edit_config.assert_called_once()
     _, kwargs = driver._session.edit_config.call_args
@@ -49,7 +67,7 @@ def test_apply_failover_uses_rollback_on_error_when_candidate_unsupported():
     driver = make_driver_with_session([])
     driver._session.get.return_value = MagicMock(data_xml=ROUTE_PRESENT_XML)
 
-    assert driver.apply_failover("GigabitEthernet3", "172.16.2.0/24", "10.0.13.2") is True
+    assert driver.apply_failover("GigabitEthernet3") is True
 
     _, kwargs = driver._session.edit_config.call_args
     assert kwargs["target"] == "running"
@@ -63,7 +81,7 @@ def test_apply_failover_rolls_back_when_verification_fails():
     driver._session.get.return_value = MagicMock(data_xml=ROUTE_ABSENT_XML)
 
     with pytest.raises(DriverError, match="nije potvrđen"):
-        driver.apply_failover("GigabitEthernet3", "172.16.2.0/24", "10.0.13.2")
+        driver.apply_failover("GigabitEthernet3")
 
     assert driver._session.edit_config.call_count == 2  # original attempt + compensating delete
     _, rollback_kwargs = driver._session.edit_config.call_args
@@ -75,16 +93,22 @@ def test_apply_failover_discards_candidate_changes_on_commit_failure():
     driver._session.commit.side_effect = RuntimeError("peer rejected commit")
 
     with pytest.raises(DriverError, match="nije uspjela"):
-        driver.apply_failover("GigabitEthernet3", "172.16.2.0/24", "10.0.13.2")
+        driver.apply_failover("GigabitEthernet3")
 
     driver._session.discard_changes.assert_called_once()
+
+
+def test_apply_failback_without_route_config_raises_not_supported():
+    driver = make_driver_with_session([], destination_network=None, next_hop=None)
+    with pytest.raises(DriverNotSupportedError):
+        driver.apply_failback("GigabitEthernet3")
 
 
 def test_apply_failback_removes_route_and_verifies_absence():
     driver = make_driver_with_session([])
     driver._session.get.return_value = MagicMock(data_xml=ROUTE_ABSENT_XML)
 
-    assert driver.apply_failback("GigabitEthernet3", "172.16.2.0/24", "10.0.13.2") is True
+    assert driver.apply_failback("GigabitEthernet3") is True
 
     _, kwargs = driver._session.edit_config.call_args
     assert 'nc:operation="delete"' in kwargs["config"]
@@ -95,4 +119,4 @@ def test_apply_failback_raises_when_route_still_present():
     driver._session.get.return_value = MagicMock(data_xml=ROUTE_PRESENT_XML)
 
     with pytest.raises(DriverError, match="i dalje prisutna"):
-        driver.apply_failback("GigabitEthernet3", "172.16.2.0/24", "10.0.13.2")
+        driver.apply_failback("GigabitEthernet3")
