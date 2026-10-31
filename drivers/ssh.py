@@ -88,8 +88,8 @@ class SSHDriver(DeviceDriver):
     def get_counters(self) -> list[Counters]:
         raise DriverNotSupportedError("SSHDriver.get_counters nije implementiran")
 
-    def apply_failover(self, target_interface: str) -> bool:
+    def apply_failover(self, target_interface: str, destination_network: str, next_hop: str) -> bool:
         raise DriverNotSupportedError("SSHDriver.apply_failover nije implementiran")
 
-    def apply_failback(self, target_interface: str) -> bool:
+    def apply_failback(self, target_interface: str, destination_network: str, next_hop: str) -> bool:
         raise DriverNotSupportedError("SSHDriver.apply_failback nije implementiran")
