@@ -62,10 +62,15 @@ class NetconfDriver(DeviceDriver):
         timeout: int = 10,
         port: int = 830,
         hostkey_verify: bool = False,
+        destination_network: Optional[str] = None,
+        next_hop: Optional[str] = None,
     ):
         super().__init__(host, username, password, timeout)
         self.port = port
         self.hostkey_verify = hostkey_verify
+        # Floating static route switched on apply_failover/apply_failback (BE15).
+        self.destination_network = destination_network
+        self.next_hop = next_hop
 
     def connect(self) -> None:
         started = time.monotonic()
@@ -189,9 +194,18 @@ class NetconfDriver(DeviceDriver):
                 return True
         return False
 
-    def apply_failover(self, target_interface: str, destination_network: str, next_hop: str) -> bool:
-        """Switch traffic to the secondary path by adding a floating static route
-        (destination_network) via next_hop, reachable through target_interface."""
+    def _require_route_config(self) -> tuple[str, str]:
+        if not self.destination_network or not self.next_hop:
+            raise DriverNotSupportedError(
+                "NETCONF: apply_failover/apply_failback zahtijeva destination_network i "
+                "next_hop konfigurisane na NetconfDriver-u"
+            )
+        return self.destination_network, self.next_hop
+
+    def apply_failover(self, target_interface: str) -> bool:
+        """Switch traffic to the secondary path (target_interface) by adding a floating
+        static route to self.destination_network via self.next_hop."""
+        destination_network, next_hop = self._require_route_config()
         prefix, mask = _prefix_to_network_mask(destination_network)
         self._apply_static_route_change(_static_route_edit_config(prefix, mask, next_hop))
 
@@ -205,8 +219,9 @@ class NetconfDriver(DeviceDriver):
             )
         return True
 
-    def apply_failback(self, target_interface: str, destination_network: str, next_hop: str) -> bool:
+    def apply_failback(self, target_interface: str) -> bool:
         """Revert a previously applied failover by removing the floating static route."""
+        destination_network, next_hop = self._require_route_config()
         prefix, mask = _prefix_to_network_mask(destination_network)
         self._apply_static_route_change(_static_route_edit_config(prefix, mask, next_hop, delete=True))
 
