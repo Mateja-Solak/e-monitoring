@@ -6,52 +6,13 @@ from unittest.mock import patch
 
 import pytest
 
+from db.credentials import set_device_credentials
 from db.engine import make_engine, make_session_factory
-from db.models import Device, Interface as InterfaceRow, TrafficSample
-from drivers.base import (
-    Counters,
-    DeviceDriver,
-    DeviceFacts,
-    DriverConnectionError,
-    Interface,
-    Neighbor,
-)
+from db.models import Device, TrafficSample
+from drivers.base import Counters, DriverConnectionError, Interface
 from monitoring.polling import PollingService
 
-
-class StubDriver(DeviceDriver):
-    """Minimal DeviceDriver for polling tests: returns fixed interfaces/counters."""
-
-    def __init__(self, interfaces, counters, fail_on_connect=False):
-        super().__init__(host="stub", username="u", password="p")
-        self._interfaces = interfaces
-        self._counters = counters
-        self.fail_on_connect = fail_on_connect
-
-    def connect(self):
-        if self.fail_on_connect:
-            raise DriverConnectionError("StubDriver: simulated failure")
-
-    def disconnect(self):
-        pass
-
-    def get_facts(self) -> DeviceFacts:
-        raise NotImplementedError
-
-    def get_interfaces(self):
-        return self._interfaces
-
-    def get_neighbors(self):
-        return []
-
-    def get_counters(self):
-        return self._counters
-
-    def apply_failover(self, target_interface):
-        return True
-
-    def apply_failback(self, target_interface):
-        return True
+MASTER_PASSWORD = "master-lozinka"
 
 
 @pytest.fixture
@@ -59,44 +20,49 @@ def engine(tmp_path: Path):
     return make_engine(tmp_path / "emonitoring.db")
 
 
-def _seed_device_with_interface(engine, name="GigabitEthernet1") -> int:
+def _seed_device(engine, host="10.0.0.1") -> int:
     Session = make_session_factory(engine)
     with Session() as session:
-        device = Device(host="10.0.0.1")
-        device.interfaces.append(InterfaceRow(name=name))
+        device = Device(host=host)
         session.add(device)
         session.commit()
+        set_device_credentials(session, device.id, "admin", "cisco", MASTER_PASSWORD)
         return device.id
 
 
-def _make_service(engine, drivers: dict[int, DeviceDriver], interval: float = 5.0) -> PollingService:
+def _make_service(engine, device_ids, interval: float = 5.0) -> PollingService:
     return PollingService(
         session_factory=make_session_factory(engine),
-        get_driver=lambda device_id: drivers[device_id],
-        device_ids=list(drivers.keys()),
+        device_ids=device_ids,
+        master_password=MASTER_PASSWORD,
         interval=interval,
     )
 
 
 def test_poll_once_computes_bps_from_counter_delta(engine):
-    device_id = _seed_device_with_interface(engine)
-    driver = StubDriver(
-        interfaces=[Interface(name="GigabitEthernet1", admin_status="up", oper_status="up")],
-        counters=[Counters(interface="GigabitEthernet1", rx_bytes=1000, tx_bytes=2000, rx_packets=1, tx_packets=1)],
-    )
-    service = _make_service(engine, {device_id: driver})
+    device_id = _seed_device(engine)
+    service = _make_service(engine, [device_id])
 
     traffic_events = []
     service.traffic_sample.connect(lambda *args: traffic_events.append(args))
 
-    with patch("monitoring.polling.time.monotonic", side_effect=[100.0]):
+    first_call = (
+        [Interface(name="GigabitEthernet1", admin_status="up", oper_status="up")],
+        [Counters(interface="GigabitEthernet1", rx_bytes=1000, tx_bytes=2000, rx_packets=1, tx_packets=1)],
+    )
+    with patch("monitoring.polling.enumerate_interfaces", return_value=first_call), patch(
+        "monitoring.polling.time.monotonic", side_effect=[100.0]
+    ):
         service.poll_once()
     assert traffic_events == []  # nema prethodnog uzorka, jos se ne moze racunati bps
 
-    driver._counters = [
-        Counters(interface="GigabitEthernet1", rx_bytes=1625, tx_bytes=3250, rx_packets=2, tx_packets=2)
-    ]
-    with patch("monitoring.polling.time.monotonic", side_effect=[105.0]):
+    second_call = (
+        [Interface(name="GigabitEthernet1", admin_status="up", oper_status="up")],
+        [Counters(interface="GigabitEthernet1", rx_bytes=1625, tx_bytes=3250, rx_packets=2, tx_packets=2)],
+    )
+    with patch("monitoring.polling.enumerate_interfaces", return_value=second_call), patch(
+        "monitoring.polling.time.monotonic", side_effect=[105.0]
+    ):
         service.poll_once()
 
     assert len(traffic_events) == 1
@@ -114,77 +80,72 @@ def test_poll_once_computes_bps_from_counter_delta(engine):
 
 
 def test_counter_reset_does_not_crash_and_skips_bps(engine):
-    device_id = _seed_device_with_interface(engine)
-    driver = StubDriver(
-        interfaces=[Interface(name="GigabitEthernet1", admin_status="up", oper_status="up")],
-        counters=[Counters(interface="GigabitEthernet1", rx_bytes=5000, tx_bytes=5000, rx_packets=1, tx_packets=1)],
-    )
-    service = _make_service(engine, {device_id: driver})
+    device_id = _seed_device(engine)
+    service = _make_service(engine, [device_id])
 
-    with patch("monitoring.polling.time.monotonic", side_effect=[100.0]):
+    iface = [Interface(name="GigabitEthernet1", admin_status="up", oper_status="up")]
+    with patch(
+        "monitoring.polling.enumerate_interfaces",
+        return_value=(iface, [Counters(interface="GigabitEthernet1", rx_bytes=5000, tx_bytes=5000, rx_packets=1, tx_packets=1)]),
+    ), patch("monitoring.polling.time.monotonic", side_effect=[100.0]):
         service.poll_once()
 
-    driver._counters = [
-        Counters(interface="GigabitEthernet1", rx_bytes=10, tx_bytes=10, rx_packets=0, tx_packets=0)
-    ]
     traffic_events = []
     service.traffic_sample.connect(lambda *args: traffic_events.append(args))
 
-    with patch("monitoring.polling.time.monotonic", side_effect=[105.0]):
-        service.poll_once()  # ne smije puknuti na negativnoj razlici brojaca
+    with patch(
+        "monitoring.polling.enumerate_interfaces",
+        return_value=(iface, [Counters(interface="GigabitEthernet1", rx_bytes=10, tx_bytes=10, rx_packets=0, tx_packets=0)]),
+    ), patch("monitoring.polling.time.monotonic", side_effect=[105.0]):
+        service.poll_once()  # ne smije puknuti na negativnoj razlici brojaca (reset uredjaja)
 
     assert traffic_events == []
 
 
 def test_interface_state_change_signal_fires_only_once(engine):
-    device_id = _seed_device_with_interface(engine)
-    driver = StubDriver(
-        interfaces=[Interface(name="GigabitEthernet1", admin_status="up", oper_status="up")],
-        counters=[],
-    )
-    service = _make_service(engine, {device_id: driver})
+    device_id = _seed_device(engine)
+    service = _make_service(engine, [device_id])
 
     state_events = []
     service.interface_state_changed.connect(lambda *args: state_events.append(args))
 
-    with patch("monitoring.polling.time.monotonic", side_effect=[100.0, 105.0]):
+    call = (
+        [Interface(name="GigabitEthernet1", admin_status="up", oper_status="up")],
+        [],
+    )
+    with patch("monitoring.polling.enumerate_interfaces", return_value=call), patch(
+        "monitoring.polling.time.monotonic", side_effect=[100.0, 105.0]
+    ):
         service.poll_once()
         service.poll_once()
 
     assert len(state_events) == 1
     assert state_events[0] == (device_id, "GigabitEthernet1", True, True)
 
-    Session = make_session_factory(engine)
-    with Session() as session:
-        row = session.query(InterfaceRow).filter_by(device_id=device_id).one()
-        assert row.admin_up is True
-        assert row.oper_up is True
-
 
 def test_unreachable_device_does_not_stop_polling_of_others(engine):
-    Session = make_session_factory(engine)
-    with Session() as session:
-        d1 = Device(host="10.0.0.1")
-        d1.interfaces.append(InterfaceRow(name="Gi1"))
-        d2 = Device(host="10.0.0.2")
-        d2.interfaces.append(InterfaceRow(name="Gi1"))
-        session.add_all([d1, d2])
-        session.commit()
-        device_a, device_b = d1.id, d2.id
-
-    broken_driver = StubDriver(interfaces=[], counters=[], fail_on_connect=True)
-    healthy_driver = StubDriver(
-        interfaces=[Interface(name="Gi1", admin_status="up", oper_status="up")],
-        counters=[],
-    )
-    service = _make_service(engine, {device_a: broken_driver, device_b: healthy_driver})
+    device_a = _seed_device(engine, host="10.0.0.1")
+    device_b = _seed_device(engine, host="10.0.0.2")
+    service = _make_service(engine, [device_a, device_b])
 
     unreachable_events = []
     state_events = []
     service.device_unreachable.connect(lambda *args: unreachable_events.append(args))
     service.interface_state_changed.connect(lambda *args: state_events.append(args))
 
-    with patch("monitoring.polling.time.monotonic", side_effect=[100.0]):
+    healthy_call = (
+        [Interface(name="Gi1", admin_status="up", oper_status="up")],
+        [],
+    )
+
+    def fake_enumerate(host, **kwargs):
+        if host == "10.0.0.1":
+            raise DriverConnectionError("SSH: nedostupan")
+        return healthy_call
+
+    with patch("monitoring.polling.enumerate_interfaces", side_effect=fake_enumerate), patch(
+        "monitoring.polling.time.monotonic", side_effect=[100.0]
+    ):
         service.poll_once()
 
     assert len(unreachable_events) == 1
@@ -193,12 +154,34 @@ def test_unreachable_device_does_not_stop_polling_of_others(engine):
     assert state_events[0][0] == device_b
 
 
-def test_start_stop_runs_poll_once_periodically(engine):
-    device_id = _seed_device_with_interface(engine)
-    driver = StubDriver(interfaces=[], counters=[])
-    service = _make_service(engine, {device_id: driver}, interval=0.05)
+def test_device_without_saved_credentials_reported_as_unreachable(engine):
+    Session = make_session_factory(engine)
+    with Session() as session:
+        device = Device(host="10.0.0.9")
+        session.add(device)
+        session.commit()
+        device_id = device.id
 
-    with patch.object(service, "poll_once", wraps=service.poll_once) as poll_spy:
+    service = _make_service(engine, [device_id])
+
+    unreachable_events = []
+    service.device_unreachable.connect(lambda *args: unreachable_events.append(args))
+
+    with patch("monitoring.polling.enumerate_interfaces") as mock_enumerate:
+        service.poll_once()
+
+    mock_enumerate.assert_not_called()
+    assert len(unreachable_events) == 1
+    assert unreachable_events[0][0] == device_id
+
+
+def test_start_stop_runs_poll_once_periodically(engine):
+    device_id = _seed_device(engine)
+    service = _make_service(engine, [device_id], interval=0.05)
+
+    with patch.object(service, "poll_once", wraps=service.poll_once) as poll_spy, patch(
+        "monitoring.polling.enumerate_interfaces", return_value=([], [])
+    ):
         service.start()
         time.sleep(0.3)
         service.stop()

@@ -8,10 +8,13 @@ from typing import Callable
 from PySide6.QtCore import QObject, Signal
 from sqlalchemy.orm import Session
 
+from db.credentials import MasterPasswordError, get_device_credentials
+from db.interfaces import save_interfaces
+from db.models import Device
 from db.models import Interface as InterfaceRow
 from db.models import TrafficSample
-from drivers.base import Counters, DeviceDriver, DriverError
-from drivers.base import Interface as DriverInterface
+from drivers.base import Counters, DriverError
+from drivers.interfaces import enumerate_interfaces
 
 
 @dataclass
@@ -24,8 +27,10 @@ class _CounterSample:
 class PollingService(QObject):
     """Periodically polls devices in the background and persists state/traffic to the DB.
 
-    A failure on one device (connect error, timeout, ...) is caught per-device and
-    reported via device_unreachable, so it never stops polling of the others.
+    Reads interfaces/counters via drivers.interfaces.enumerate_interfaces (BE10, NETCONF
+    with SSH fallback) using credentials resolved through db.credentials (BE09). A failure
+    on one device (bad/missing credentials, connect error, timeout, ...) is caught
+    per-device and reported via device_unreachable, so it never stops polling of the others.
     """
 
     interface_state_changed = Signal(int, str, bool, bool)  # device_id, interface, admin_up, oper_up
@@ -35,16 +40,18 @@ class PollingService(QObject):
     def __init__(
         self,
         session_factory: Callable[[], Session],
-        get_driver: Callable[[int], DeviceDriver],
         device_ids: list[int],
+        master_password: str,
         interval: float = 5.0,
+        timeout: int = 10,
         parent: QObject | None = None,
     ):
         super().__init__(parent)
         self._session_factory = session_factory
-        self._get_driver = get_driver
         self._device_ids = list(device_ids)
+        self._master_password = master_password
         self.interval = interval
+        self.timeout = timeout
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._last_counters: dict[tuple[int, str], _CounterSample] = {}
@@ -72,40 +79,54 @@ class PollingService(QObject):
         for device_id in self._device_ids:
             try:
                 self._poll_device(device_id)
-            except DriverError as exc:
+            except (DriverError, MasterPasswordError) as exc:
                 self.device_unreachable.emit(device_id, str(exc))
 
     def _poll_device(self, device_id: int) -> None:
-        driver = self._get_driver(device_id)
-        with driver:
-            interfaces = driver.get_interfaces()
-            counters = driver.get_counters()
-        now = time.monotonic()
-
         with self._session_factory() as session:
+            device = session.get(Device, device_id)
+            if device is None:
+                raise DriverError(f"uređaj {device_id} ne postoji u bazi")
+
+            credentials = get_device_credentials(session, device_id, self._master_password)
+            if credentials is None:
+                raise DriverError(f"nema sačuvanih kredencijala za uređaj {device_id}")
+            username, password = credentials
+
+            interfaces, counters = enumerate_interfaces(
+                host=device.host,
+                username=username,
+                password=password,
+                timeout=self.timeout,
+                netconf_port=device.netconf_port,
+                ssh_port=device.ssh_port,
+            )
+
+            saved_rows = {row.name: row for row in save_interfaces(session, device_id, interfaces)}
+
+            now = time.monotonic()
             for iface in interfaces:
-                self._update_state(session, device_id, iface)
+                self._emit_state_if_changed(device_id, iface)
             for counter in counters:
-                self._update_traffic(session, device_id, counter, now)
+                self._update_traffic(session, device_id, counter, now, saved_rows)
             session.commit()
 
-    def _update_state(self, session: Session, device_id: int, iface: DriverInterface) -> None:
+    def _emit_state_if_changed(self, device_id: int, iface) -> None:
         admin_up = iface.admin_status == "up"
         oper_up = iface.oper_status == "up"
         key = (device_id, iface.name)
         if self._last_states.get(key) == (admin_up, oper_up):
             return
         self._last_states[key] = (admin_up, oper_up)
-
-        row = session.query(InterfaceRow).filter_by(device_id=device_id, name=iface.name).one_or_none()
-        if row is not None:
-            row.admin_up = admin_up
-            row.oper_up = oper_up
-
         self.interface_state_changed.emit(device_id, iface.name, admin_up, oper_up)
 
     def _update_traffic(
-        self, session: Session, device_id: int, counter: Counters, now: float
+        self,
+        session: Session,
+        device_id: int,
+        counter: Counters,
+        now: float,
+        saved_rows: dict[str, InterfaceRow],
     ) -> None:
         key = (device_id, counter.interface)
         previous = self._last_counters.get(key)
@@ -121,11 +142,7 @@ class PollingService(QObject):
                 in_bps = (counter.rx_bytes - previous.rx_bytes) * 8 / elapsed
                 out_bps = (counter.tx_bytes - previous.tx_bytes) * 8 / elapsed
 
-        row = (
-            session.query(InterfaceRow)
-            .filter_by(device_id=device_id, name=counter.interface)
-            .one_or_none()
-        )
+        row = saved_rows.get(counter.interface)
         if row is not None:
             session.add(
                 TrafficSample(
