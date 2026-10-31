@@ -7,3 +7,4 @@ SQLAlchemy>=2.0
 platformdirs
 cryptography>=41
 networkx==3.7
+PySide6>=6.5
