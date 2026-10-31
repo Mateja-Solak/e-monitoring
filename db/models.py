@@ -10,6 +10,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     UniqueConstraint,
 )
@@ -96,6 +97,26 @@ class Interface(Base):
     )
 
     device: Mapped[Device] = relationship(back_populates="interfaces")
+
+
+# --------------------------------------------------------------------------
+# credentials (BE09 - lozinka je uvijek sifrovana, nikad u citljivom obliku)
+# --------------------------------------------------------------------------
+class Credential(Base):
+    __tablename__ = "credentials"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(
+        ForeignKey("devices.id", ondelete="CASCADE"), unique=True
+    )
+    username: Mapped[str] = mapped_column(String(128))
+    encrypted_password: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    device: Mapped[Device] = relationship()
 
 
 # --------------------------------------------------------------------------
