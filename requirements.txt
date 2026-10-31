@@ -1,1 +1,4 @@
 # Dodati zavisnosti projekta ovde (npr. paramiko, flask, sqlalchemy...)
+netmiko==4.8.0
+paramiko==5.1.0
+pytest==9.2.0
