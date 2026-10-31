@@ -78,3 +78,11 @@ def test_enumerate_neighbors_warns_on_disabled_lldp_and_parses_cdp(mock_ssh_cls)
     assert len(neighbors) == 3
     assert all(n.protocol == "cdp" for n in neighbors)
     assert any("LLDP nije uključen" in w for w in warnings)
+
+
+def test_parse_cdp_entries_handles_unexpected_garbage_output():
+    assert parse_cdp_entries("ovo nije cdp izlaz\nnego neočekivan tekst\n") == []
+
+
+def test_parse_lldp_neighbors_detail_handles_unexpected_garbage_output():
+    assert parse_lldp_neighbors_detail("ovo nije lldp izlaz\nnego neočekivan tekst\n") == []

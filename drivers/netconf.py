@@ -184,7 +184,10 @@ class NetconfDriver(DeviceDriver):
 
     def _static_route_exists(self, prefix: str, mask: str) -> bool:
         xml_text = self.get(filter=("subtree", f'<native xmlns="{CISCO_NATIVE_NS}"><ip><route/></ip></native>'))
-        root = ET.fromstring(xml_text)
+        try:
+            root = ET.fromstring(xml_text)
+        except ET.ParseError as exc:
+            raise DriverError(f"NETCONF: neočekivan XML izlaz sa {self.host} ({exc})") from exc
         for entry in root.iter():
             if _local(entry.tag) != "ip-route-interface-forwarding-list":
                 continue

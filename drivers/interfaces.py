@@ -57,8 +57,15 @@ def _find_descendant(element: ET.Element, name: str) -> Optional[ET.Element]:
     return None
 
 
+def _parse_xml(xml_text: str) -> ET.Element:
+    try:
+        return ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise DriverError(f"neočekivan XML izlaz sa uređaja ({exc})") from exc
+
+
 def _parse_ietf_interfaces(xml_text: str) -> tuple[list[Interface], list[Counters]]:
-    root = ET.fromstring(xml_text)
+    root = _parse_xml(xml_text)
     interfaces: list[Interface] = []
     counters: list[Counters] = []
 
@@ -116,7 +123,7 @@ def _parse_ietf_interfaces(xml_text: str) -> tuple[list[Interface], list[Counter
 
 
 def _parse_openconfig_interfaces(xml_text: str) -> tuple[list[Interface], list[Counters]]:
-    root = ET.fromstring(xml_text)
+    root = _parse_xml(xml_text)
     interfaces: list[Interface] = []
     counters: list[Counters] = []
 

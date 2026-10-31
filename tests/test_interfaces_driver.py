@@ -3,7 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from drivers.base import DriverConnectionError
+import pytest
+
+from drivers.base import DriverConnectionError, DriverError
 from drivers.interfaces import (
     _parse_ietf_interfaces,
     _parse_openconfig_interfaces,
@@ -192,6 +194,36 @@ def test_enumerate_interfaces_falls_back_to_ssh_when_netconf_unavailable(mock_ne
 def test_enumerate_interfaces_falls_back_to_ssh_when_no_known_yang_module(mock_netconf_cls, mock_ssh_cls):
     mock_nd = MagicMock()
     mock_nd.get_capabilities.return_value = ["urn:ietf:params:netconf:base:1.1"]
+    mock_netconf_cls.return_value.__enter__.return_value = mock_nd
+
+    mock_sd = MagicMock()
+    mock_sd.execute_command.return_value = SHOW_INTERFACES_OUTPUT
+    mock_ssh_cls.return_value.__enter__.return_value = mock_sd
+
+    interfaces, _ = enumerate_interfaces(host="81.93.69.126", username="admin", password="pass")
+
+    assert interfaces[0].name == "GigabitEthernet1"
+    mock_sd.execute_command.assert_called_once_with("show interfaces")
+
+
+def test_parse_ietf_interfaces_raises_driver_error_on_malformed_xml():
+    with pytest.raises(DriverError, match="neočekivan"):
+        _parse_ietf_interfaces("<not-even-xml")
+
+
+def test_parse_openconfig_interfaces_raises_driver_error_on_malformed_xml():
+    with pytest.raises(DriverError, match="neočekivan"):
+        _parse_openconfig_interfaces("<not-even-xml")
+
+
+@patch("drivers.interfaces.SSHDriver")
+@patch("drivers.interfaces.NetconfDriver")
+def test_enumerate_interfaces_falls_back_to_ssh_on_malformed_netconf_xml(mock_netconf_cls, mock_ssh_cls):
+    mock_nd = MagicMock()
+    mock_nd.get_capabilities.return_value = [
+        "urn:ietf:params:xml:ns:yang:ietf-interfaces?module=ietf-interfaces&revision=2018-02-20",
+    ]
+    mock_nd.get.return_value = "<not-even-xml"  # neočekivan izlaz sa uređaja
     mock_netconf_cls.return_value.__enter__.return_value = mock_nd
 
     mock_sd = MagicMock()
