@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
 import socket
 import time
 from typing import Optional
+from xml.etree import ElementTree as ET
 
 from ncclient import manager
 from ncclient.operations.errors import TimeoutExpiredError
@@ -19,6 +21,34 @@ from drivers.base import (
     Interface,
     Neighbor,
 )
+
+CISCO_NATIVE_NS = "http://cisco.com/ns/yang/Cisco-IOS-XE-native"
+NETCONF_BASE_NS = "urn:ietf:params:xml:ns:netconf:base:1.0"
+
+
+def _prefix_to_network_mask(destination_network: str) -> tuple[str, str]:
+    """'172.16.2.0/24' -> ('172.16.2.0', '255.255.255.0')."""
+    net = ipaddress.ip_network(destination_network, strict=False)
+    return str(net.network_address), str(net.netmask)
+
+
+def _static_route_edit_config(prefix: str, mask: str, next_hop: Optional[str], delete: bool = False) -> str:
+    """Build edit-config XML for a single Cisco-IOS-XE-native static route (floating route)."""
+    op_attr = ' nc:operation="delete"' if delete else ""
+    fwd = f"<fwd-list><fwd>{next_hop}</fwd></fwd-list>" if next_hop and not delete else ""
+    return (
+        f'<native xmlns="{CISCO_NATIVE_NS}" xmlns:nc="{NETCONF_BASE_NS}">'
+        "<ip><route>"
+        f'<ip-route-interface-forwarding-list{op_attr}>'
+        f"<prefix>{prefix}</prefix><mask>{mask}</mask>"
+        f"{fwd}"
+        "</ip-route-interface-forwarding-list>"
+        "</route></ip></native>"
+    )
+
+
+def _local(tag: str) -> str:
+    return tag.split("}", 1)[-1]
 
 
 class NetconfDriver(DeviceDriver):
@@ -122,8 +152,66 @@ class NetconfDriver(DeviceDriver):
     def get_counters(self) -> list[Counters]:
         raise DriverNotSupportedError("NetconfDriver.get_counters nije implementiran")
 
-    def apply_failover(self, target_interface: str) -> bool:
-        raise DriverNotSupportedError("NetconfDriver.apply_failover nije implementiran")
+    def _apply_static_route_change(self, config: str) -> None:
+        if self._session is None:
+            raise DriverConnectionError(
+                "NETCONF: konekcija nije otvorena, pozovite connect() prije izmjene rute"
+            )
+        supports_candidate = ":candidate" in self._session.server_capabilities
+        try:
+            if supports_candidate:
+                self._session.edit_config(target="candidate", config=config)
+                self._session.validate(source="candidate")
+                self._session.commit()
+            else:
+                self._session.edit_config(target="running", config=config, error_option="rollback-on-error")
+        except TimeoutExpiredError as exc:
+            raise DriverTimeoutError(
+                f"NETCONF: izmjena rute na {self.host} nije izvršena u roku od {self.timeout}s"
+            ) from exc
+        except Exception as exc:
+            if supports_candidate:
+                try:
+                    self._session.discard_changes()
+                except Exception:
+                    pass
+            raise DriverError(f"NETCONF: izmjena rute na {self.host} nije uspjela ({exc})") from exc
 
-    def apply_failback(self, target_interface: str) -> bool:
-        raise DriverNotSupportedError("NetconfDriver.apply_failback nije implementiran")
+    def _static_route_exists(self, prefix: str, mask: str) -> bool:
+        xml_text = self.get(filter=("subtree", f'<native xmlns="{CISCO_NATIVE_NS}"><ip><route/></ip></native>'))
+        root = ET.fromstring(xml_text)
+        for entry in root.iter():
+            if _local(entry.tag) != "ip-route-interface-forwarding-list":
+                continue
+            entry_prefix = next((c.text for c in entry if _local(c.tag) == "prefix"), None)
+            entry_mask = next((c.text for c in entry if _local(c.tag) == "mask"), None)
+            if entry_prefix == prefix and entry_mask == mask:
+                return True
+        return False
+
+    def apply_failover(self, target_interface: str, destination_network: str, next_hop: str) -> bool:
+        """Switch traffic to the secondary path by adding a floating static route
+        (destination_network) via next_hop, reachable through target_interface."""
+        prefix, mask = _prefix_to_network_mask(destination_network)
+        self._apply_static_route_change(_static_route_edit_config(prefix, mask, next_hop))
+
+        if not self._static_route_exists(prefix, mask):
+            try:
+                self._apply_static_route_change(_static_route_edit_config(prefix, mask, next_hop, delete=True))
+            except DriverError:
+                pass
+            raise DriverError(
+                f"NETCONF: apply_failover na {self.host} nije potvrđen nakon izmjene, promjena poništena"
+            )
+        return True
+
+    def apply_failback(self, target_interface: str, destination_network: str, next_hop: str) -> bool:
+        """Revert a previously applied failover by removing the floating static route."""
+        prefix, mask = _prefix_to_network_mask(destination_network)
+        self._apply_static_route_change(_static_route_edit_config(prefix, mask, next_hop, delete=True))
+
+        if self._static_route_exists(prefix, mask):
+            raise DriverError(
+                f"NETCONF: apply_failback na {self.host} nije potvrđen, ruta je i dalje prisutna"
+            )
+        return True
