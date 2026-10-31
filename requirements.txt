@@ -6,3 +6,4 @@ pytest==9.2.0
 SQLAlchemy>=2.0
 platformdirs
 cryptography>=41
+networkx==3.7
