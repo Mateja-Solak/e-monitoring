@@ -96,8 +96,8 @@ class MockDriver(DeviceDriver):
             ),
         ]
 
-    def apply_failover(self, target_interface: str) -> bool:
+    def apply_failover(self, target_interface: str, destination_network: str, next_hop: str) -> bool:
         return True
 
-    def apply_failback(self, target_interface: str) -> bool:
+    def apply_failback(self, target_interface: str, destination_network: str, next_hop: str) -> bool:
         return True

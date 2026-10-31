@@ -111,8 +111,8 @@ class DeviceDriver(ABC):
         """Return per-interface traffic counters."""
 
     @abstractmethod
-    def apply_failover(self, target_interface: str) -> bool:
-        """Apply failover onto target_interface.
+    def apply_failover(self, target_interface: str, destination_network: str, next_hop: str) -> bool:
+        """Apply failover: route destination_network via next_hop, reachable through target_interface.
 
         Returns:
             True on success.
@@ -122,8 +122,8 @@ class DeviceDriver(ABC):
         """
 
     @abstractmethod
-    def apply_failback(self, target_interface: str) -> bool:
-        """Revert a previously applied failover on target_interface.
+    def apply_failback(self, target_interface: str, destination_network: str, next_hop: str) -> bool:
+        """Revert a previously applied failover for destination_network/next_hop/target_interface.
 
         Returns:
             True on success.
