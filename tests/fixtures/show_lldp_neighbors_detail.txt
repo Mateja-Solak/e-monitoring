@@ -1,0 +1,24 @@
+R1#terminal length 0
+R1#show lldp neighbors detail
+------------------------------------------------
+Local Intf: Gi2
+Chassis id: aabb.cc00.6500
+Port id: Gi3
+Port Description: GigabitEthernet3
+System Name: R2.mtel.ba
+
+System Description:
+Cisco IOS Software [Amsterdam], Virtual XE Software, Version 17.3.5, RELEASE SOFTWARE (fc2)
+
+Time remaining: 112 seconds
+System Capabilities: R
+Enabled Capabilities: R
+Management Addresses:
+    IP: 10.0.12.2
+Auto Negotiation - supported, enabled
+Physical media capabilities:
+Media Attachment Unit type: 30
+Vlan ID: not advertised
+
+Total entries displayed: 1
+R1#
