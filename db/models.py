@@ -34,8 +34,10 @@ class FailbackMode(str, Enum):
 
 
 class FailoverState(str, Enum):
-    NORMAL = "normal"          # saobracaj ide primarnim linkom
-    FAILED_OVER = "failed_over"  # saobracaj prebacen na sekundarni
+    NORMAL = "normal"                # saobracaj ide primarnim linkom
+    PRIMARY_DOWN = "primary_down"    # pad primarnog potvrdjen, failover u toku (BE14)
+    FAILED_OVER = "failed_over"      # saobracaj prebacen na sekundarni
+    RECOVERING = "recovering"        # primarni stabilan, ceka se failback (BE16)
 
 
 class EventLevel(str, Enum):
