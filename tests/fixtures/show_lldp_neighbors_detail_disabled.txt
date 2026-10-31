@@ -1,0 +1,4 @@
+R2#terminal length 0
+R2#show lldp neighbors detail
+% LLDP is not enabled
+R2#

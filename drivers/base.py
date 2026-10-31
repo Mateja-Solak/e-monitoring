@@ -49,6 +49,7 @@ class Neighbor:
     remote_hostname: str
     remote_interface: str
     protocol: str
+    remote_management_ip: Optional[str] = None
     capabilities: list[str] = field(default_factory=list)
 
 
