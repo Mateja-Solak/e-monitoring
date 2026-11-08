@@ -123,6 +123,37 @@ def test_interface_state_change_signal_fires_only_once(engine):
     assert state_events[0] == (device_id, "GigabitEthernet1", True, True)
 
 
+def test_device_reachable_signal_fires_on_successful_poll(engine):
+    device_id = _seed_device(engine)
+    service = _make_service(engine, [device_id])
+
+    reachable_events = []
+    service.device_reachable.connect(reachable_events.append)
+
+    call = ([Interface(name="GigabitEthernet1", admin_status="up", oper_status="up")], [])
+    with patch("monitoring.polling.enumerate_interfaces", return_value=call), patch(
+        "monitoring.polling.time.monotonic", side_effect=[100.0]
+    ):
+        service.poll_once()
+
+    assert reachable_events == [device_id]
+
+
+def test_device_reachable_signal_not_emitted_when_unreachable(engine):
+    device_id = _seed_device(engine)
+    service = _make_service(engine, [device_id])
+
+    reachable_events = []
+    service.device_reachable.connect(reachable_events.append)
+
+    with patch(
+        "monitoring.polling.enumerate_interfaces", side_effect=DriverConnectionError("SSH: nedostupan")
+    ):
+        service.poll_once()
+
+    assert reachable_events == []
+
+
 def test_unreachable_device_does_not_stop_polling_of_others(engine):
     device_a = _seed_device(engine, host="10.0.0.1")
     device_b = _seed_device(engine, host="10.0.0.2")

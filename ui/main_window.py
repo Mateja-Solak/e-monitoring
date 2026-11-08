@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -22,16 +23,23 @@ from PySide6.QtCore import Qt
 from db.devices import delete_device, list_devices
 from db.engine import make_engine, make_session_factory
 from db.models import Device
+from monitoring.polling import PollingService
+from ui.device_detail_panel import DeviceDetailPanel
 from ui.device_dialog import DeviceDialog
+
+UNKNOWN_STATUS = "Nepoznato"
+REACHABLE_STATUS = "Dostupan"
+UNREACHABLE_STATUS = "Nedostupan"
 
 
 class MainWindow(QMainWindow):
-    """Skeleton of the main application window (FE01), now wired to the device
-    add/edit/delete screen (FE02).
+    """Main application window (FE01), wired to the device add/edit/delete screen (FE02)
+    and the device list / interface detail screen (FE04).
 
-    Lays out the three panels (device list, graph area, log panel) and the menu/status
-    bar that later screens/features plug into. The graph and log panels are still empty
-    placeholders - populating them is the job of later tickets.
+    Lays out the device list, the device-detail/graph area, and the log panel. Selecting
+    a device loads its interfaces from the DB and starts PollingService (BE10/BE13) if a
+    master password is already known; polling signals keep the list status and the
+    interface table current without any manual refresh.
     """
 
     def __init__(self, session_factory=None) -> None:
@@ -41,6 +49,9 @@ class MainWindow(QMainWindow):
 
         self._session_factory = session_factory or make_session_factory(make_engine())
         self._master_password: Optional[str] = None
+        self._polling_service: Optional[PollingService] = None
+        self._device_status: dict[int, str] = {}
+        self._selected_device_id_for_detail: Optional[int] = None
 
         self._build_menu_bar()
         self._build_central_widget()
@@ -61,6 +72,7 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         self.device_list = QListWidget()
+        self.device_list.itemSelectionChanged.connect(self._on_device_selected)
 
         self.add_device_button = QPushButton("Dodaj")
         self.add_device_button.clicked.connect(self._on_add_device)
@@ -76,8 +88,16 @@ class MainWindow(QMainWindow):
 
         splitter.addWidget(self._panel("Uređaji", self.device_list, device_buttons))
 
+        middle_splitter = QSplitter(Qt.Orientation.Vertical)
+
+        self.detail_panel = DeviceDetailPanel()
+        middle_splitter.addWidget(self._panel("Detalji uređaja", self.detail_panel))
+
         self.graph_area = QWidget()
-        splitter.addWidget(self._panel("Graf", self.graph_area))
+        middle_splitter.addWidget(self._panel("Graf", self.graph_area))
+
+        middle_splitter.setSizes([400, 250])
+        splitter.addWidget(middle_splitter)
 
         self.log_panel = QPlainTextEdit()
         self.log_panel.setReadOnly(True)
@@ -110,21 +130,41 @@ class MainWindow(QMainWindow):
         text = "Polling: aktivan" if running else "Polling: zaustavljen"
         self.polling_status_label.setText(text)
 
+    def closeEvent(self, event) -> None:
+        if self._polling_service is not None:
+            self._polling_service.stop()
+        super().closeEvent(event)
+
+    # -- device list ---------------------------------------------------
+
+    @staticmethod
+    def _device_item_text(device: Device, status: str) -> str:
+        name = device.hostname or device.host
+        return f"{name} ({device.host}) — {status}"
+
     def refresh_device_list(self) -> None:
         self.device_list.clear()
         with self._session_factory() as session:
             devices = list_devices(session)
             for device in devices:
-                self.device_list.addItem(f"{device.hostname or device.host} ({device.host})")
-            self.device_list.setProperty("device_ids", [d.id for d in devices])
+                status = self._device_status.get(device.id, UNKNOWN_STATUS)
+                item = QListWidgetItem(self._device_item_text(device, status))
+                item.setData(Qt.ItemDataRole.UserRole, device.id)
+                self.device_list.addItem(item)
         self.set_device_count(self.device_list.count())
+        if self._master_password is not None:
+            self._start_polling()
+
+    def _item_for_device(self, device_id: int) -> Optional[QListWidgetItem]:
+        for row in range(self.device_list.count()):
+            item = self.device_list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) == device_id:
+                return item
+        return None
 
     def _selected_device_id(self) -> Optional[int]:
-        row = self.device_list.currentRow()
-        if row < 0:
-            return None
-        device_ids = self.device_list.property("device_ids") or []
-        return device_ids[row] if row < len(device_ids) else None
+        item = self.device_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
 
     def _ensure_master_password(self) -> Optional[str]:
         if self._master_password is not None:
@@ -139,6 +179,8 @@ class MainWindow(QMainWindow):
             return None
         self._master_password = password
         return password
+
+    # -- device add/edit/delete (FE02) ----------------------------------
 
     def _on_add_device(self) -> None:
         master_password = self._ensure_master_password()
@@ -178,3 +220,66 @@ class MainWindow(QMainWindow):
         with self._session_factory() as session:
             delete_device(session, device_id)
         self.refresh_device_list()
+
+    # -- device detail + polling (FE04) ----------------------------------
+
+    def _on_device_selected(self) -> None:
+        device_id = self._selected_device_id()
+        self._selected_device_id_for_detail = device_id
+        if device_id is None:
+            self.detail_panel.clear()
+            return
+
+        if self._ensure_master_password() is not None:
+            self._ensure_polling_running()
+
+        status = self._device_status.get(device_id, UNKNOWN_STATUS)
+        with self._session_factory() as session:
+            self.detail_panel.load_device(session, device_id, status=status)
+
+    def _ensure_polling_running(self) -> None:
+        if self._polling_service is None:
+            self._start_polling()
+
+    def _start_polling(self) -> None:
+        with self._session_factory() as session:
+            device_ids = [device.id for device in list_devices(session)]
+
+        if self._polling_service is not None:
+            self._polling_service.stop()
+            self._polling_service = None
+
+        if not device_ids:
+            self.set_polling_status(False)
+            return
+
+        self._polling_service = PollingService(
+            self._session_factory, device_ids, self._master_password, parent=self
+        )
+        self._polling_service.interface_state_changed.connect(self._on_polling_activity)
+        self._polling_service.traffic_sample.connect(self._on_polling_activity)
+        self._polling_service.device_reachable.connect(self._on_device_reachable)
+        self._polling_service.device_unreachable.connect(self._on_device_unreachable)
+        self._polling_service.start()
+        self.set_polling_status(True)
+
+    def _on_polling_activity(self, device_id: int, *_rest) -> None:
+        self._mark_device_status(device_id, REACHABLE_STATUS)
+
+    def _on_device_reachable(self, device_id: int) -> None:
+        self._mark_device_status(device_id, REACHABLE_STATUS)
+
+    def _on_device_unreachable(self, device_id: int, message: str) -> None:
+        self._mark_device_status(device_id, UNREACHABLE_STATUS)
+        self.log_panel.appendPlainText(f"Uređaj {device_id} nedostupan: {message}")
+
+    def _mark_device_status(self, device_id: int, status: str) -> None:
+        self._device_status[device_id] = status
+        with self._session_factory() as session:
+            device = session.get(Device, device_id)
+            if device is not None:
+                item = self._item_for_device(device_id)
+                if item is not None:
+                    item.setText(self._device_item_text(device, status))
+            if device_id == self._selected_device_id_for_detail:
+                self.detail_panel.load_device(session, device_id, status=status)

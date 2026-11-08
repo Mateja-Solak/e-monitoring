@@ -91,11 +91,12 @@ def test_delete_device_without_selection_shows_message(app, session_factory):
         info.assert_called_once()
 
 
-def test_delete_device_removes_selected_row(app, session_factory):
+def test_delete_device_removes_selected_row(app, session_factory, monkeypatch):
     with session_factory() as session:
         create_device(session, host="10.0.0.9", hostname="R9")
 
     window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: None)
     window.device_list.setCurrentRow(0)
 
     with patch("PySide6.QtWidgets.QMessageBox.question") as question:
@@ -103,3 +104,93 @@ def test_delete_device_removes_selected_row(app, session_factory):
         window._on_delete_device()
 
     assert window.device_list.count() == 0
+
+
+def test_selecting_device_loads_detail_panel_from_db(app, session_factory, monkeypatch):
+    with session_factory() as session:
+        device = create_device(
+            session, host="10.0.0.1", hostname="R1", vendor="Cisco", model="CSR1000V", os_version="17.3.5"
+        )
+        from db.interfaces import save_interfaces
+        from drivers.base import Interface
+
+        save_interfaces(
+            session,
+            device.id,
+            [Interface(name="Gi1", admin_status="up", oper_status="up", ip_address="10.0.0.1", speed_mbps=1000)],
+        )
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: None)
+    window.device_list.setCurrentRow(0)
+
+    assert "Cisco" in window.detail_panel.info_label.text()
+    assert window.detail_panel.table.rowCount() == 1
+    assert window.detail_panel.table.item(0, 0).text() == "Gi1"
+
+
+def test_deselecting_device_clears_detail_panel(app, session_factory, monkeypatch):
+    with session_factory() as session:
+        create_device(session, host="10.0.0.1", hostname="R1")
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: None)
+    window.device_list.setCurrentRow(0)
+    window.device_list.setCurrentRow(-1)
+
+    assert window.detail_panel.table.rowCount() == 0
+
+
+def test_selecting_device_starts_polling_when_master_password_known(app, session_factory, monkeypatch):
+    with session_factory() as session:
+        create_device(session, host="10.0.0.1", hostname="R1")
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: "master-lozinka")
+
+    with patch("ui.main_window.PollingService") as service_cls:
+        window.device_list.setCurrentRow(0)
+        service_cls.assert_called_once()
+        service_cls.return_value.start.assert_called_once()
+
+    assert window.polling_status_label.text() == "Polling: aktivan"
+
+
+def test_device_reachable_signal_updates_list_status_and_detail(app, session_factory, monkeypatch):
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1")
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: None)
+    window.device_list.setCurrentRow(0)
+
+    window._on_device_reachable(device.id)
+
+    assert "Dostupan" in window.device_list.item(0).text()
+    assert "Dostupan" in window.detail_panel.info_label.text()
+
+
+def test_device_unreachable_signal_updates_status_and_logs_message(app, session_factory, monkeypatch):
+    with session_factory() as session:
+        create_device(session, host="10.0.0.1", hostname="R1")
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: None)
+
+    window._on_device_unreachable(1, "SSH: nedostupan")
+
+    assert "Nedostupan" in window.device_list.item(0).text()
+    assert "nedostupan" in window.log_panel.toPlainText().lower()
+
+
+def test_polling_activity_signal_refreshes_selected_device_detail(app, session_factory, monkeypatch):
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1")
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: None)
+    window.device_list.setCurrentRow(0)
+
+    window._on_polling_activity(device.id, "Gi1", True, True)
+
+    assert "Dostupan" in window.detail_panel.info_label.text()

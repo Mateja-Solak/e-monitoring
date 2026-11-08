@@ -5,9 +5,10 @@ from pathlib import Path
 import pytest
 
 from db.engine import make_engine, make_session_factory
-from db.interfaces import save_interfaces
+from db.interfaces import latest_traffic_sample, list_interfaces, save_interfaces
 from db.models import Device
 from db.models import Interface as InterfaceRow
+from db.models import TrafficSample
 from drivers.base import Interface
 
 
@@ -84,3 +85,64 @@ def test_save_interfaces_updates_existing_row(engine):
         assert len(rows) == 1
         assert rows[0].admin_up is True
         assert rows[0].ip_address == "10.0.2.1"
+
+
+def test_list_interfaces_orders_by_name(engine):
+    Session = make_session_factory(engine)
+
+    with Session() as session:
+        device = Device(host="81.93.69.126")
+        session.add(device)
+        session.commit()
+        device_id = device.id
+
+        save_interfaces(
+            session,
+            device_id,
+            [
+                Interface(name="GigabitEthernet3", admin_status="up", oper_status="up"),
+                Interface(name="GigabitEthernet1", admin_status="up", oper_status="up"),
+            ],
+        )
+
+    with Session() as session:
+        names = [row.name for row in list_interfaces(session, device_id)]
+        assert names == ["GigabitEthernet1", "GigabitEthernet3"]
+
+
+def test_latest_traffic_sample_returns_most_recent(engine):
+    Session = make_session_factory(engine)
+
+    with Session() as session:
+        device = Device(host="81.93.69.126")
+        session.add(device)
+        session.commit()
+
+        [row] = save_interfaces(
+            session, device.id, [Interface(name="GigabitEthernet1", admin_status="up", oper_status="up")]
+        )
+        session.add(TrafficSample(interface_id=row.id, in_octets=100, out_octets=100))
+        session.add(TrafficSample(interface_id=row.id, in_octets=200, out_octets=200, in_bps=50.0, out_bps=60.0))
+        session.commit()
+        interface_id = row.id
+
+    with Session() as session:
+        sample = latest_traffic_sample(session, interface_id)
+        assert sample.in_octets == 200
+        assert sample.in_bps == 50.0
+
+
+def test_latest_traffic_sample_none_when_no_samples(engine):
+    Session = make_session_factory(engine)
+
+    with Session() as session:
+        device = Device(host="81.93.69.126")
+        session.add(device)
+        session.commit()
+        [row] = save_interfaces(
+            session, device.id, [Interface(name="GigabitEthernet1", admin_status="up", oper_status="up")]
+        )
+        interface_id = row.id
+
+    with Session() as session:
+        assert latest_traffic_sample(session, interface_id) is None
