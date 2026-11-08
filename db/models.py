@@ -66,6 +66,7 @@ class Device(Base):
     host: Mapped[str] = mapped_column(String(255), unique=True)  # IP ili DNS ime
     ssh_port: Mapped[int] = mapped_column(Integer, default=22)
     netconf_port: Mapped[int] = mapped_column(Integer, default=830)
+    protocol: Mapped[str] = mapped_column(String(16), default="SSH")  # FE02 - preferovan protokol
     vendor: Mapped[str | None] = mapped_column(String(64))       # BE06
     model: Mapped[str | None] = mapped_column(String(64))
     os_version: Mapped[str | None] = mapped_column(String(64))
