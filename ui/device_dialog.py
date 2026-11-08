@@ -28,6 +28,7 @@ from drivers.base import DriverError
 from drivers.detect import VENDOR_DRIVER_MAP, detect_device
 from drivers.netconf import NetconfDriver
 from drivers.ssh import SSHDriver
+from ui.manual_selection_dialog import ManualSelectionDialog
 
 PROTOCOLS = ["SSH", "NETCONF", "RESTCONF"]
 DEFAULT_PORTS = {"SSH": 22, "NETCONF": 830, "RESTCONF": 443}
@@ -187,10 +188,23 @@ class DeviceDialog(QDialog):
             self.model_edit.setText(result.model or "")
             self.os_version_edit.setText(result.os_version or "")
             if result.manual_selection_required:
-                self._show_test_result(True, f"Konekcija uspješna, ali {result.reason}.")
+                self._open_manual_selection_dialog(result.reason)
                 return
 
         self._show_test_result(True, "Konekcija uspješna.")
+
+    def _open_manual_selection_dialog(self, reason: Optional[str]) -> None:
+        dialog = ManualSelectionDialog(parent=self, reason=reason)
+        if dialog.exec() != ManualSelectionDialog.DialogCode.Accepted:
+            self._show_test_result(True, f"Konekcija uspješna, ali {reason}.")
+            return
+
+        self.manual_radio.setChecked(True)
+        self.vendor_edit.setText(dialog.selected_vendor or "")
+        self.model_edit.setText(dialog.selected_model or "")
+        self._show_test_result(
+            True, f"Konekcija uspješna. YANG model učitan za {dialog.selected_vendor}/{dialog.selected_model}."
+        )
 
     def _on_save(self) -> None:
         ip = self._validated_ip()

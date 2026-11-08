@@ -16,6 +16,8 @@ from drivers.base import DriverConnectionError
 from ui.device_dialog import DeviceDialog
 
 MASTER_PASSWORD = "master-lozinka"
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+SHOW_VERSION_OUTPUT = (FIXTURES_DIR / "show_version.txt").read_text()
 
 
 @pytest.fixture(scope="module")
@@ -125,10 +127,61 @@ def test_test_connection_reports_success(app, session_factory):
 
         with patch("ui.device_dialog.SSHDriver") as ssh_driver_cls:
             handle = ssh_driver_cls.return_value.__enter__.return_value
-            handle.execute_command.return_value = "Cisco IOS Software, Version 17.03.05"
+            handle.execute_command.return_value = SHOW_VERSION_OUTPUT
             dialog._on_test_connection()
 
         assert dialog.test_result_label.text().startswith("✓")
+        assert dialog.vendor_edit.text() == "Cisco"
+        assert dialog.model_edit.text() == "CSR1000V"
+
+
+def test_test_connection_opens_manual_selection_when_detection_is_ambiguous(app, session_factory):
+    with session_factory() as session:
+        dialog = DeviceDialog(session, MASTER_PASSWORD)
+        _fill_valid_form(dialog)
+
+        with patch("ui.device_dialog.SSHDriver") as ssh_driver_cls, patch(
+            "ui.device_dialog.ManualSelectionDialog"
+        ) as manual_dialog_cls:
+            handle = ssh_driver_cls.return_value.__enter__.return_value
+            handle.execute_command.return_value = "Cisco IOS Software, Version 17.03.05"
+
+            manual_dialog = manual_dialog_cls.return_value
+            manual_dialog.exec.return_value = manual_dialog_cls.DialogCode.Accepted
+            manual_dialog.selected_vendor = "Cisco"
+            manual_dialog.selected_model = "CSR1000V"
+
+            dialog._on_test_connection()
+
+            manual_dialog_cls.assert_called_once()
+            assert "nije moguće utvrditi" in manual_dialog_cls.call_args.kwargs["reason"].lower()
+
+        assert dialog.manual_radio.isChecked()
+        assert dialog.vendor_edit.text() == "Cisco"
+        assert dialog.model_edit.text() == "CSR1000V"
+        assert dialog.test_result_label.text().startswith("✓")
+
+
+def test_manual_selection_cancelled_keeps_auto_mode_and_shows_reason(app, session_factory):
+    with session_factory() as session:
+        dialog = DeviceDialog(session, MASTER_PASSWORD)
+        _fill_valid_form(dialog)
+
+        with patch("ui.device_dialog.SSHDriver") as ssh_driver_cls, patch(
+            "ui.device_dialog.ManualSelectionDialog"
+        ) as manual_dialog_cls:
+            handle = ssh_driver_cls.return_value.__enter__.return_value
+            handle.execute_command.return_value = "Cisco IOS Software, Version 17.03.05"
+
+            manual_dialog = manual_dialog_cls.return_value
+            manual_dialog.exec.return_value = manual_dialog_cls.DialogCode.Rejected
+
+            dialog._on_test_connection()
+
+        assert dialog.auto_radio.isChecked()
+        assert dialog.model_edit.text() == ""
+        assert dialog.test_result_label.text().startswith("✓")
+        assert "ručni izbor" in dialog.test_result_label.text().lower()
 
 
 def test_restconf_test_connection_is_clearly_unsupported(app, session_factory):
