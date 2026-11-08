@@ -36,6 +36,7 @@ class PollingService(QObject):
     interface_state_changed = Signal(int, str, bool, bool)  # device_id, interface, admin_up, oper_up
     traffic_sample = Signal(int, str, float, float)  # device_id, interface, in_bps, out_bps
     device_unreachable = Signal(int, str)  # device_id, error message
+    device_reachable = Signal(int)  # device_id, emitted after each successful poll (FE04 status)
 
     def __init__(
         self,
@@ -110,6 +111,7 @@ class PollingService(QObject):
             for counter in counters:
                 self._update_traffic(session, device_id, counter, now, saved_rows)
             session.commit()
+        self.device_reachable.emit(device_id)
 
     def _emit_state_if_changed(self, device_id: int, iface) -> None:
         admin_up = iface.admin_status == "up"

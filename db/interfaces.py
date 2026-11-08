@@ -1,9 +1,32 @@
 from __future__ import annotations
 
+from typing import Optional
+
 from sqlalchemy.orm import Session
 
 from db.models import Interface as InterfaceRow
+from db.models import TrafficSample
 from drivers.base import Interface
+
+
+def list_interfaces(session: Session, device_id: int) -> list[InterfaceRow]:
+    """Interfaces of a device, for the interface table (FE04)."""
+    return (
+        session.query(InterfaceRow)
+        .filter_by(device_id=device_id)
+        .order_by(InterfaceRow.name)
+        .all()
+    )
+
+
+def latest_traffic_sample(session: Session, interface_id: int) -> Optional[TrafficSample]:
+    """Most recent traffic sample for an interface, for the "saobraćaj" column (FE04)."""
+    return (
+        session.query(TrafficSample)
+        .filter_by(interface_id=interface_id)
+        .order_by(TrafficSample.ts.desc())
+        .first()
+    )
 
 
 def save_interfaces(session: Session, device_id: int, interfaces: list[Interface]) -> list[InterfaceRow]:
