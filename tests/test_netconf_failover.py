@@ -120,3 +120,11 @@ def test_apply_failback_raises_when_route_still_present():
 
     with pytest.raises(DriverError, match="i dalje prisutna"):
         driver.apply_failback("GigabitEthernet3")
+
+
+def test_apply_failover_raises_driver_error_on_malformed_verification_xml():
+    driver = make_driver_with_session([])
+    driver._session.get.return_value = MagicMock(data_xml="<not-even-xml")  # neočekivan izlaz
+
+    with pytest.raises(DriverError, match="neočekivan"):
+        driver.apply_failover("GigabitEthernet3")
