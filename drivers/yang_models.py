@@ -45,6 +45,16 @@ def select_preferred_module(available_modules: list[str]) -> str:
     return available_modules[0]
 
 
+def list_vendors() -> list[str]:
+    """Vendors with at least one locally bundled YANG model (FE03 manual-selection dialog)."""
+    return sorted({vendor for vendor, _ in LOCAL_CATALOG})
+
+
+def list_models(vendor: str) -> list[str]:
+    """Models with a local YANG catalog entry for the given vendor, for the model dropdown."""
+    return sorted(model for catalog_vendor, model in LOCAL_CATALOG if catalog_vendor == vendor)
+
+
 def get_model_path(vendor: str, model: str, module_name: str) -> Path:
     """Return the local file path for a bundled YANG model, if one exists."""
     try:
