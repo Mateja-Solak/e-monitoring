@@ -1,9 +1,22 @@
 from __future__ import annotations
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from db.models import Device, Interface as InterfaceRow, Link, utcnow
 from drivers.base import Neighbor
+
+
+def list_all_links(session: Session) -> list[Link]:
+    """All discovered links with their interfaces/devices eager-loaded, for the topology
+    graph (FE05)."""
+    return (
+        session.query(Link)
+        .options(
+            joinedload(Link.a_interface).joinedload(InterfaceRow.device),
+            joinedload(Link.b_interface).joinedload(InterfaceRow.device),
+        )
+        .all()
+    )
 
 
 def save_links(session: Session, device_id: int, neighbors: list[Neighbor]) -> list[Link]:

@@ -20,12 +20,15 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt
 
+from db.credentials import MasterPasswordError, get_device_credentials
 from db.devices import delete_device, list_devices
 from db.engine import make_engine, make_session_factory
 from db.models import Device
+from discovery.topology import discover_topology, make_db_credential_provider
 from monitoring.polling import PollingService
 from ui.device_detail_panel import DeviceDetailPanel
 from ui.device_dialog import DeviceDialog
+from ui.topology_graph_view import TopologyGraphWidget
 
 UNKNOWN_STATUS = "Nepoznato"
 REACHABLE_STATUS = "Dostupan"
@@ -93,7 +96,9 @@ class MainWindow(QMainWindow):
         self.detail_panel = DeviceDetailPanel()
         middle_splitter.addWidget(self._panel("Detalji uređaja", self.detail_panel))
 
-        self.graph_area = QWidget()
+        self.graph_area = TopologyGraphWidget()
+        self.graph_area.deviceSelected.connect(self._on_graph_device_selected)
+        self.graph_area.rediscoverRequested.connect(self._on_rediscover_topology)
         middle_splitter.addWidget(self._panel("Graf", self.graph_area))
 
         middle_splitter.setSizes([400, 250])
@@ -151,6 +156,7 @@ class MainWindow(QMainWindow):
                 item = QListWidgetItem(self._device_item_text(device, status))
                 item.setData(Qt.ItemDataRole.UserRole, device.id)
                 self.device_list.addItem(item)
+            self.graph_area.load_topology(session)
         self.set_device_count(self.device_list.count())
         if self._master_password is not None:
             self._start_polling()
@@ -283,3 +289,56 @@ class MainWindow(QMainWindow):
                     item.setText(self._device_item_text(device, status))
             if device_id == self._selected_device_id_for_detail:
                 self.detail_panel.load_device(session, device_id, status=status)
+
+    # -- topology graph (FE05) ----------------------------------------
+
+    def _on_graph_device_selected(self, device_id: int) -> None:
+        item = self._item_for_device(device_id)
+        if item is not None:
+            self.device_list.setCurrentItem(item)
+
+    def _on_rediscover_topology(self) -> None:
+        start_device_id = self._selected_device_id()
+        with self._session_factory() as session:
+            devices = list_devices(session)
+            if start_device_id is None and devices:
+                start_device_id = devices[0].id
+            if start_device_id is None:
+                QMessageBox.information(
+                    self, "Otkrivanje topologije", "Nema uređaja od kojeg bi otkrivanje počelo."
+                )
+                return
+
+            master_password = self._ensure_master_password()
+            if master_password is None:
+                return
+
+            start_device = session.get(Device, start_device_id)
+            try:
+                creds = get_device_credentials(session, start_device.id, master_password)
+            except MasterPasswordError as exc:
+                QMessageBox.warning(self, "Otkrivanje topologije", str(exc))
+                return
+            if creds is None:
+                QMessageBox.information(
+                    self,
+                    "Otkrivanje topologije",
+                    f"Uređaj {start_device.hostname or start_device.host} nema sačuvane kredencijale.",
+                )
+                return
+            username, password = creds
+
+            try:
+                discover_topology(
+                    session,
+                    start_host=start_device.host,
+                    start_username=username,
+                    start_password=password,
+                    start_hostname=start_device.hostname,
+                    credential_provider=make_db_credential_provider(session, master_password),
+                )
+            except MasterPasswordError as exc:
+                QMessageBox.warning(self, "Otkrivanje topologije", str(exc))
+                return
+
+        self.refresh_device_list()
