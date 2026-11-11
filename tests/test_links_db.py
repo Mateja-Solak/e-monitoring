@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from db.engine import make_engine, make_session_factory
-from db.links import save_links
+from db.links import list_all_links, save_links
 from db.models import Device
 from db.models import Interface as InterfaceRow
 from db.models import Link
@@ -102,3 +102,28 @@ def test_save_links_is_idempotent(engine):
 
     with Session() as session:
         assert session.query(Link).count() == 1
+
+
+def test_list_all_links_eager_loads_interfaces_and_devices(engine):
+    Session = make_session_factory(engine)
+
+    with Session() as session:
+        local_device = _seed_device_with_interface(session, "81.93.69.126", "R2", "GigabitEthernet2")
+        _seed_device_with_interface(session, "10.0.12.1", "R1.mtel.ba", "GigabitEthernet3")
+
+        neighbor = Neighbor(
+            local_interface="GigabitEthernet2",
+            remote_hostname="R1.mtel.ba",
+            remote_interface="GigabitEthernet3",
+            protocol="cdp",
+        )
+        save_links(session, local_device.id, [neighbor])
+
+    with Session() as session:
+        links = list_all_links(session)
+        assert len(links) == 1
+        link = links[0]
+        hostnames = {link.a_interface.device.hostname, link.b_interface.device.hostname}
+        assert hostnames == {"R2", "R1.mtel.ba"}
+        names = {link.a_interface.name, link.b_interface.name}
+        assert names == {"GigabitEthernet2", "GigabitEthernet3"}

@@ -194,3 +194,23 @@ def test_polling_activity_signal_refreshes_selected_device_detail(app, session_f
     window._on_polling_activity(device.id, "Gi1", True, True)
 
     assert "Dostupan" in window.detail_panel.info_label.text()
+
+
+def test_rediscover_topology_without_devices_shows_message(app, session_factory):
+    window = MainWindow(session_factory=session_factory)
+
+    with patch.object(QMessageBox, "information") as info:
+        window._on_rediscover_topology()
+        info.assert_called_once()
+
+
+def test_graph_node_click_selects_matching_device_in_list(app, session_factory, monkeypatch):
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1")
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: None)
+
+    window._on_graph_device_selected(device.id)
+
+    assert window._selected_device_id() == device.id
