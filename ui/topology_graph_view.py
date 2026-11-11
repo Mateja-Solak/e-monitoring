@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from typing import Optional
 
 import networkx as nx
 from PySide6.QtCore import Qt, QRectF, QTimer, Signal
@@ -21,10 +22,18 @@ from PySide6.QtWidgets import (
 from sqlalchemy.orm import Session
 
 from db.devices import list_devices
+from db.interfaces import latest_traffic_sample
 from db.links import list_all_links
+from db.models import FailoverPair, FailoverState
+from db.models import Interface as InterfaceRow
 
 NODE_RADIUS = 24
 LAYOUT_SCALE = 220.0
+
+UP_COLOR = QColor("#2e9e3f")
+DOWN_COLOR = QColor("#d6342c")
+FAILOVER_ACTIVE_COLOR = QColor("#f28c28")
+UNKNOWN_COLOR = QColor("#9e9e9e")
 
 
 class _DeviceNode(QGraphicsObject):
@@ -71,16 +80,35 @@ class _DeviceNode(QGraphicsObject):
 
 
 class _LinkEdge(QGraphicsLineItem):
-    """A link (ivica) between two device nodes, labelled with both port names (FE05)."""
+    """A link (ivica) between two device nodes, labelled with both port names and live
+    traffic, coloured by live status (FE05/live-state task).
 
-    def __init__(self, node_a: _DeviceNode, node_b: _DeviceNode, name_a: str, name_b: str) -> None:
+    refresh() only touches the pen/label when the computed value actually differs from
+    what's currently drawn, so a polling tick updates just the edges that changed instead
+    of redrawing the whole scene.
+    """
+
+    def __init__(
+        self,
+        node_a: _DeviceNode,
+        node_b: _DeviceNode,
+        name_a: str,
+        name_b: str,
+        a_interface_id: int,
+        b_interface_id: int,
+    ) -> None:
         super().__init__()
+        self.a_interface_id = a_interface_id
+        self.b_interface_id = b_interface_id
         self.setZValue(0)
-        self.setPen(QPen(QColor("#8a8a8a"), 2))
+        self._current_color: Optional[QColor] = None
+        self._current_traffic_text: Optional[str] = None
+        self._apply_color(UNKNOWN_COLOR)
         self._node_a = node_a
         self._node_b = node_b
         self._text_a = QGraphicsSimpleTextItem(name_a, self)
         self._text_b = QGraphicsSimpleTextItem(name_b, self)
+        self._traffic_label = QGraphicsSimpleTextItem("", self)
         node_a.moved.connect(self.update_position)
         node_b.moved.connect(self.update_position)
         self.update_position()
@@ -91,6 +119,57 @@ class _LinkEdge(QGraphicsLineItem):
         self.setLine(a.x(), a.y(), b.x(), b.y())
         self._text_a.setPos(a.x() + (b.x() - a.x()) * 0.2, a.y() + (b.y() - a.y()) * 0.2)
         self._text_b.setPos(a.x() + (b.x() - a.x()) * 0.8, a.y() + (b.y() - a.y()) * 0.8)
+        self._traffic_label.setPos(a.x() + (b.x() - a.x()) * 0.5, a.y() + (b.y() - a.y()) * 0.5 - 14)
+
+    def refresh(self, session: Session, secondary_active_interface_ids: set[int]) -> None:
+        iface_a = session.get(InterfaceRow, self.a_interface_id)
+        iface_b = session.get(InterfaceRow, self.b_interface_id)
+        self._apply_color(self._compute_color(iface_a, iface_b, secondary_active_interface_ids))
+        self._apply_traffic_text(self._compute_traffic_text(session, iface_a, iface_b))
+
+    def _compute_color(
+        self,
+        iface_a: Optional[InterfaceRow],
+        iface_b: Optional[InterfaceRow],
+        secondary_active_interface_ids: set[int],
+    ) -> QColor:
+        oper_a = iface_a.oper_up if iface_a is not None else None
+        oper_b = iface_b.oper_up if iface_b is not None else None
+        if oper_a is False or oper_b is False:
+            return DOWN_COLOR
+        if oper_a is None or oper_b is None:
+            return UNKNOWN_COLOR
+        if (
+            self.a_interface_id in secondary_active_interface_ids
+            or self.b_interface_id in secondary_active_interface_ids
+        ):
+            return FAILOVER_ACTIVE_COLOR
+        return UP_COLOR
+
+    @staticmethod
+    def _compute_traffic_text(
+        session: Session, iface_a: Optional[InterfaceRow], iface_b: Optional[InterfaceRow]
+    ) -> str:
+        sample = None
+        if iface_a is not None:
+            sample = latest_traffic_sample(session, iface_a.id)
+        if sample is None and iface_b is not None:
+            sample = latest_traffic_sample(session, iface_b.id)
+        if sample is None or sample.in_bps is None or sample.out_bps is None:
+            return ""
+        return f"↓{sample.in_bps / 1_000_000:.1f} ↑{sample.out_bps / 1_000_000:.1f} Mbps"
+
+    def _apply_color(self, color: QColor) -> None:
+        if color == self._current_color:
+            return
+        self._current_color = color
+        self.setPen(QPen(color, 3))
+
+    def _apply_traffic_text(self, text: str) -> None:
+        if text == self._current_traffic_text:
+            return
+        self._current_traffic_text = text
+        self._traffic_label.setText(text)
 
 
 class _GraphView(QGraphicsView):
@@ -154,6 +233,7 @@ class TopologyGraphWidget(QWidget):
         self._scene = QGraphicsScene(self)
         self._view = _GraphView(self._scene)
         self._nodes: dict[int, _DeviceNode] = {}
+        self._edges: dict[int, _LinkEdge] = {}
 
         self.rediscover_button = QPushButton("Ponovo otkrij topologiju")
         self.rediscover_button.clicked.connect(self.rediscoverRequested.emit)
@@ -169,9 +249,15 @@ class TopologyGraphWidget(QWidget):
         layout.addWidget(self._view)
 
     def load_topology(self, session: Session) -> None:
-        """Rebuild the graph from the devices/links tables (BE11/BE12 persist them)."""
+        """Rebuild the graph from the devices/links tables (BE11/BE12 persist them).
+
+        A structural rebuild -- call this when devices/links themselves are added or
+        removed (discovery, add/edit/delete). For live status/traffic ticks on an
+        unchanged topology, use update_live_state() instead, which doesn't redraw.
+        """
         self._scene.clear()
         self._nodes = {}
+        self._edges = {}
 
         devices = list_devices(session)
         links = list_all_links(session)
@@ -182,14 +268,24 @@ class TopologyGraphWidget(QWidget):
             labels[device.id] = device.hostname or device.host
             graph.add_node(device.id)
 
-        edges: list[tuple[int, int, str, str]] = []
+        edges: list[tuple[int, int, int, int, int, str, str]] = []
         for link in links:
             device_a = link.a_interface.device
             device_b = link.b_interface.device
             if device_a is None or device_b is None:
                 continue
             graph.add_edge(device_a.id, device_b.id)
-            edges.append((device_a.id, device_b.id, link.a_interface.name, link.b_interface.name))
+            edges.append(
+                (
+                    link.id,
+                    device_a.id,
+                    device_b.id,
+                    link.a_interface_id,
+                    link.b_interface_id,
+                    link.a_interface.name,
+                    link.b_interface.name,
+                )
+            )
 
         if graph.number_of_nodes() == 0:
             self.status_label.setText("Nema podataka o topologiji.")
@@ -205,9 +301,17 @@ class TopologyGraphWidget(QWidget):
             self._scene.addItem(node)
             self._nodes[device_id] = node
 
-        for device_a_id, device_b_id, name_a, name_b in edges:
-            edge = _LinkEdge(self._nodes[device_a_id], self._nodes[device_b_id], name_a, name_b)
+        for link_id, device_a_id, device_b_id, a_iface_id, b_iface_id, name_a, name_b in edges:
+            edge = _LinkEdge(
+                self._nodes[device_a_id],
+                self._nodes[device_b_id],
+                name_a,
+                name_b,
+                a_iface_id,
+                b_iface_id,
+            )
             self._scene.addItem(edge)
+            self._edges[link_id] = edge
 
         self.status_label.setText(
             f"Uređaja: {graph.number_of_nodes()}   Linkova: {graph.number_of_edges()}"
@@ -217,6 +321,20 @@ class TopologyGraphWidget(QWidget):
         # shown (e.g. the initial load in MainWindow.__init__); re-fit once the event loop
         # has processed the show/resize so the graph isn't left scaled to a 0x0 viewport.
         QTimer.singleShot(0, self._fit_to_contents)
+        self.update_live_state(session)
+
+    def update_live_state(self, session: Session) -> None:
+        """Refresh link colors/traffic labels in place from current DB state (BE13 polling),
+        without touching the scene structure -- just the edges whose value changed."""
+        if not self._edges:
+            return
+        secondary_active_ids = {
+            pair.secondary_interface_id
+            for pair in session.query(FailoverPair).filter_by(enabled=True).all()
+            if pair.state in (FailoverState.FAILED_OVER, FailoverState.RECOVERING)
+        }
+        for edge in self._edges.values():
+            edge.refresh(session, secondary_active_ids)
 
     def _fit_to_contents(self) -> None:
         if not self._nodes:
