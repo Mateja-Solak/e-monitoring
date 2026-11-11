@@ -287,6 +287,7 @@ class MainWindow(QMainWindow):
                 item = self._item_for_device(device_id)
                 if item is not None:
                     item.setText(self._device_item_text(device, status))
+            self.graph_area.update_live_state(session)
             if device_id == self._selected_device_id_for_detail:
                 self.detail_panel.load_device(session, device_id, status=status)
 

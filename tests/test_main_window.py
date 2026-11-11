@@ -196,6 +196,24 @@ def test_polling_activity_signal_refreshes_selected_device_detail(app, session_f
     assert "Dostupan" in window.detail_panel.info_label.text()
 
 
+def test_polling_activity_refreshes_graph_live_state_without_full_rebuild(
+    app, session_factory, monkeypatch
+):
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1")
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: None)
+
+    with patch.object(window.graph_area, "update_live_state") as update_live_state, patch.object(
+        window.graph_area, "load_topology"
+    ) as load_topology:
+        window._on_polling_activity(device.id, "Gi1", True, True)
+
+        update_live_state.assert_called_once()
+        load_topology.assert_not_called()
+
+
 def test_rediscover_topology_without_devices_shows_message(app, session_factory):
     window = MainWindow(session_factory=session_factory)
 
