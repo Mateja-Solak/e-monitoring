@@ -28,6 +28,7 @@ from discovery.topology import discover_topology, make_db_credential_provider
 from monitoring.polling import PollingService
 from ui.device_detail_panel import DeviceDetailPanel
 from ui.device_dialog import DeviceDialog
+from ui.failover_pairs_screen import FailoverPairsScreen
 from ui.topology_graph_view import TopologyGraphWidget
 
 UNKNOWN_STATUS = "Nepoznato"
@@ -68,7 +69,10 @@ class MainWindow(QMainWindow):
         exit_action = file_menu.addAction("&Izlaz")
         exit_action.triggered.connect(self.close)
 
-        menu_bar.addMenu("&Prikaz")
+        view_menu = menu_bar.addMenu("&Prikaz")
+        failover_pairs_action = view_menu.addAction("&Failover parovi...")
+        failover_pairs_action.triggered.connect(self._on_open_failover_pairs)
+
         menu_bar.addMenu("&Pomoć")
 
     def _build_central_widget(self) -> None:
@@ -290,6 +294,12 @@ class MainWindow(QMainWindow):
             self.graph_area.update_live_state(session)
             if device_id == self._selected_device_id_for_detail:
                 self.detail_panel.load_device(session, device_id, status=status)
+
+    # -- failover pairs (FE07) ------------------------------------------
+
+    def _on_open_failover_pairs(self) -> None:
+        dialog = FailoverPairsScreen(self._session_factory, parent=self)
+        dialog.exec()
 
     # -- topology graph (FE05) ----------------------------------------
 
