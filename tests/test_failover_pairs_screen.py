@@ -182,6 +182,41 @@ def test_manual_failback_confirmed_calls_back_with_pair_id(app, session_factory)
     request_manual_failback.assert_called_once_with(pair_id)
 
 
+def test_screen_polls_status_periodically_while_open(app, session_factory):
+    _seed_pair(session_factory)
+    screen = _make_screen(session_factory)
+
+    assert screen._refresh_timer.isActive() is True
+    assert screen._refresh_timer.interval() == 3000
+
+
+def test_closing_screen_stops_the_refresh_timer(app, session_factory):
+    _seed_pair(session_factory)
+    screen = _make_screen(session_factory)
+
+    screen.close()
+
+    assert screen._refresh_timer.isActive() is False
+
+
+def test_refresh_preserves_selection_and_picks_up_new_state(app, session_factory):
+    pair_id = _seed_pair(session_factory, state=FailoverState.FAILED_OVER)
+    screen = _make_screen(session_factory)
+    screen.table.setCurrentCell(0, 0)
+    assert screen.failback_button.isEnabled() is False
+
+    with session_factory() as session:
+        pair = session.get(FailoverPair, pair_id)
+        pair.state = FailoverState.RECOVERING
+        session.commit()
+
+    screen.refresh()
+
+    assert screen.table.currentRow() == 0
+    assert screen.table.item(0, 5).text() == "Oporavak (primarni ponovo up)"
+    assert screen.failback_button.isEnabled() is True
+
+
 def test_manual_failback_failure_shows_warning(app, session_factory):
     _seed_pair(session_factory, state=FailoverState.RECOVERING)
     request_manual_failback = MagicMock(return_value=False)

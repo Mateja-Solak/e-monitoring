@@ -379,7 +379,7 @@ class MainWindow(QMainWindow):
             db_pair = session.get(FailoverPair, pair.id)
             if db_pair is None or not db_pair.destination_network or not db_pair.next_hop:
                 raise DriverNotSupportedError(
-                    "Par nema konfigurisanu odredišnu mrežu/next-hop za floating rutu (FE07)."
+                    "Par nema konfigurisanu odredišnu mrežu/next-hop za floating rutu."
                 )
             creds = get_device_credentials(session, device.id, self._master_password)
             if creds is None:
