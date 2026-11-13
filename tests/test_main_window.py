@@ -232,3 +232,12 @@ def test_graph_node_click_selects_matching_device_in_list(app, session_factory, 
     window._on_graph_device_selected(device.id)
 
     assert window._selected_device_id() == device.id
+
+
+def test_open_failover_pairs_opens_screen(app, session_factory):
+    window = MainWindow(session_factory=session_factory)
+
+    with patch("ui.main_window.FailoverPairsScreen") as screen_cls:
+        window._on_open_failover_pairs()
+        screen_cls.assert_called_once_with(session_factory, parent=window)
+        screen_cls.return_value.exec.assert_called_once()
