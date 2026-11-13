@@ -5,7 +5,7 @@ from typing import Callable
 from sqlalchemy.orm import Session
 
 from db.events import log_event
-from db.models import EventLevel, EventType, FailoverPair, FailoverState
+from db.models import EventLevel, EventType, FailoverPair, FailoverState, utcnow
 from drivers.base import DriverError
 
 
@@ -142,6 +142,7 @@ class FailoverStateMachine:
             pair = session.get(FailoverPair, self.pair_id)
             if pair is not None:
                 pair.state = new_state
+                pair.state_changed_at = utcnow()
             log_event(session, type=event_type, message=message, level=level, device_id=self.device_id)
 
     def _log_event(self, event_type: EventType, level: EventLevel, message: str) -> None:

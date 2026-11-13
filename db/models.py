@@ -170,6 +170,10 @@ class FailoverPair(Base):
     state: Mapped[FailoverState] = mapped_column(
         SAEnum(FailoverState, native_enum=False), default=FailoverState.NORMAL
     )
+    state_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Floating static route switched by NetconfDriver.apply_failover/apply_failback (BE15/FE08).
+    destination_network: Mapped[str | None] = mapped_column(String(64))
+    next_hop: Mapped[str | None] = mapped_column(String(64))
     enabled: Mapped[bool] = mapped_column(default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

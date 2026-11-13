@@ -18,18 +18,23 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 
 from db.credentials import MasterPasswordError, get_device_credentials
 from db.devices import delete_device, list_devices
 from db.engine import make_engine, make_session_factory
-from db.models import Device
+from db.models import Device, FailoverPair
 from discovery.topology import discover_topology, make_db_credential_provider
+from drivers.base import DriverError, DriverNotSupportedError
+from drivers.netconf import NetconfDriver
+from failover.manager import FailoverManager
 from monitoring.polling import PollingService
 from ui.device_detail_panel import DeviceDetailPanel
 from ui.device_dialog import DeviceDialog
 from ui.failover_pairs_screen import FailoverPairsScreen
 from ui.topology_graph_view import TopologyGraphWidget
+
+FAILBACK_TIMER_INTERVAL_MS = 5000
 
 UNKNOWN_STATUS = "Nepoznato"
 REACHABLE_STATUS = "Dostupan"
@@ -54,6 +59,7 @@ class MainWindow(QMainWindow):
         self._session_factory = session_factory or make_session_factory(make_engine())
         self._master_password: Optional[str] = None
         self._polling_service: Optional[PollingService] = None
+        self._failover_manager: Optional[FailoverManager] = None
         self._device_status: dict[int, str] = {}
         self._selected_device_id_for_detail: Optional[int] = None
 
@@ -61,6 +67,11 @@ class MainWindow(QMainWindow):
         self._build_central_widget()
         self._build_status_bar()
         self.refresh_device_list()
+
+        self._failback_timer = QTimer(self)
+        self._failback_timer.setInterval(FAILBACK_TIMER_INTERVAL_MS)
+        self._failback_timer.timeout.connect(self._on_check_failback_timers)
+        self._failback_timer.start()
 
     def _build_menu_bar(self) -> None:
         menu_bar = self.menuBar()
@@ -140,6 +151,7 @@ class MainWindow(QMainWindow):
         self.polling_status_label.setText(text)
 
     def closeEvent(self, event) -> None:
+        self._failback_timer.stop()
         if self._polling_service is not None:
             self._polling_service.stop()
         super().closeEvent(event)
@@ -270,6 +282,21 @@ class MainWindow(QMainWindow):
         self._polling_service.traffic_sample.connect(self._on_polling_activity)
         self._polling_service.device_reachable.connect(self._on_device_reachable)
         self._polling_service.device_unreachable.connect(self._on_device_unreachable)
+
+        if self._failover_manager is None:
+            self._failover_manager = FailoverManager(
+                self._session_factory,
+                apply_failover=self._apply_failover,
+                apply_failback=self._apply_failback,
+                parent=self,
+            )
+            self._failover_manager.state_changed.connect(self._on_failover_state_changed)
+        else:
+            self._failover_manager.reload_pairs()
+        self._polling_service.interface_state_changed.connect(
+            self._failover_manager.handle_interface_state_changed
+        )
+
         self._polling_service.start()
         self.set_polling_status(True)
 
@@ -295,11 +322,90 @@ class MainWindow(QMainWindow):
             if device_id == self._selected_device_id_for_detail:
                 self.detail_panel.load_device(session, device_id, status=status)
 
-    # -- failover pairs (FE07) ------------------------------------------
+    # -- failover pairs (FE07) / status + manual failback (FE08) --------
 
     def _on_open_failover_pairs(self) -> None:
-        dialog = FailoverPairsScreen(self._session_factory, parent=self)
+        dialog = FailoverPairsScreen(
+            self._session_factory,
+            self._on_request_manual_failback,
+            on_pairs_changed=self._on_failover_pairs_changed,
+            parent=self,
+        )
         dialog.exec()
+
+    def _on_failover_pairs_changed(self) -> None:
+        if self._failover_manager is not None:
+            self._failover_manager.reload_pairs()
+
+    def _on_check_failback_timers(self) -> None:
+        if self._failover_manager is not None:
+            self._failover_manager.check_failback_timers()
+
+    def _on_failover_state_changed(self, pair_id: int, old_state: str, new_state: str) -> None:
+        self.log_panel.appendPlainText(f"Failover par {pair_id}: {old_state} -> {new_state}")
+
+    def _on_request_manual_failback(self, pair_id: int) -> bool:
+        if self._ensure_master_password() is None:
+            return False
+        self._ensure_polling_running()
+        if self._failover_manager is None:
+            return False
+        return self._failover_manager.request_manual_failback(pair_id)
+
+    def _apply_failover(self, pair: FailoverPair) -> bool:
+        return self._switch_failover_pair(pair, to_secondary=True)
+
+    def _apply_failback(self, pair: FailoverPair) -> bool:
+        return self._switch_failover_pair(pair, to_secondary=False)
+
+    def _switch_failover_pair(self, pair: FailoverPair, to_secondary: bool) -> bool:
+        """Switch the floating static route for `pair` onto its secondary interface
+        (apply_failover, BE15) or back onto its primary (apply_failback, BE16) via
+        NetconfDriver. Raises DriverError/DriverNotSupportedError on failure - the
+        FailoverStateMachine/FailoverManager caller already catches and logs those."""
+        if self._master_password is None:
+            raise DriverNotSupportedError(
+                "Master lozinka nije postavljena, failover/failback nije moguć"
+            )
+        with self._session_factory() as session:
+            device = session.get(Device, pair.device_id)
+            if device is None:
+                raise DriverError(f"Uređaj {pair.device_id} ne postoji")
+            if device.protocol != "NETCONF":
+                raise DriverNotSupportedError(
+                    f"Failover/failback je podržan samo za NETCONF uređaje "
+                    f"(uređaj {device.hostname or device.host} koristi {device.protocol})"
+                )
+            db_pair = session.get(FailoverPair, pair.id)
+            if db_pair is None or not db_pair.destination_network or not db_pair.next_hop:
+                raise DriverNotSupportedError(
+                    "Par nema konfigurisanu odredišnu mrežu/next-hop za floating rutu (FE07)."
+                )
+            creds = get_device_credentials(session, device.id, self._master_password)
+            if creds is None:
+                raise DriverError(
+                    f"Uređaj {device.hostname or device.host} nema sačuvane kredencijale."
+                )
+            username, password = creds
+            target_interface = (
+                db_pair.secondary_interface.name if to_secondary else db_pair.primary_interface.name
+            )
+            host = device.host
+            port = device.netconf_port
+            destination_network = db_pair.destination_network
+            next_hop = db_pair.next_hop
+
+        with NetconfDriver(
+            host=host,
+            username=username,
+            password=password,
+            port=port,
+            destination_network=destination_network,
+            next_hop=next_hop,
+        ) as driver:
+            if to_secondary:
+                return driver.apply_failover(target_interface)
+            return driver.apply_failback(target_interface)
 
     # -- topology graph (FE05) ----------------------------------------
 
