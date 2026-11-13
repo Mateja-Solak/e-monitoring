@@ -2,16 +2,22 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from db.credentials import set_device_credentials
 from db.devices import create_device
 from db.engine import make_engine, make_session_factory
+from db.failover_pairs import create_failover_pair
+from db.models import Interface
+from drivers.base import DriverError, DriverNotSupportedError
 from ui.main_window import MainWindow
+
+MASTER_PASSWORD = "master-lozinka"
 
 
 @pytest.fixture(scope="module")
@@ -239,5 +245,154 @@ def test_open_failover_pairs_opens_screen(app, session_factory):
 
     with patch("ui.main_window.FailoverPairsScreen") as screen_cls:
         window._on_open_failover_pairs()
-        screen_cls.assert_called_once_with(session_factory, parent=window)
+        screen_cls.assert_called_once_with(
+            session_factory,
+            window._on_request_manual_failback,
+            on_pairs_changed=window._on_failover_pairs_changed,
+            parent=window,
+        )
         screen_cls.return_value.exec.assert_called_once()
+
+
+def test_request_manual_failback_without_master_password_returns_false(
+    app, session_factory, monkeypatch
+):
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: None)
+
+    assert window._on_request_manual_failback(1) is False
+
+
+def test_request_manual_failback_delegates_to_failover_manager(
+    app, session_factory, monkeypatch
+):
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: "master-lozinka")
+    monkeypatch.setattr(window, "_ensure_polling_running", lambda: None)
+
+    fake_manager = MagicMock()
+    fake_manager.request_manual_failback.return_value = True
+    window._failover_manager = fake_manager
+
+    assert window._on_request_manual_failback(42) is True
+    fake_manager.request_manual_failback.assert_called_once_with(42)
+
+
+def test_failover_pairs_changed_reloads_running_manager(app, session_factory):
+    window = MainWindow(session_factory=session_factory)
+    fake_manager = MagicMock()
+    window._failover_manager = fake_manager
+
+    window._on_failover_pairs_changed()
+
+    fake_manager.reload_pairs.assert_called_once()
+
+
+def _seed_netconf_pair(session_factory, with_route_config=True):
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1", protocol="NETCONF")
+        device.interfaces.extend(
+            [Interface(name="GigabitEthernet1"), Interface(name="GigabitEthernet2")]
+        )
+        session.commit()
+        set_device_credentials(session, device.id, "admin", "cisco", MASTER_PASSWORD)
+        primary, secondary = device.interfaces
+        pair = create_failover_pair(
+            session,
+            device_id=device.id,
+            primary_interface_id=primary.id,
+            secondary_interface_id=secondary.id,
+            destination_network="172.16.2.0/24" if with_route_config else None,
+            next_hop="10.0.13.2" if with_route_config else None,
+        )
+        return pair
+
+
+def test_switch_failover_pair_without_master_password_raises(app, session_factory):
+    pair = _seed_netconf_pair(session_factory)
+    window = MainWindow(session_factory=session_factory)
+
+    with pytest.raises(DriverNotSupportedError):
+        window._switch_failover_pair(pair, to_secondary=True)
+
+
+def test_switch_failover_pair_without_route_config_raises(app, session_factory, monkeypatch):
+    pair = _seed_netconf_pair(session_factory, with_route_config=False)
+    window = MainWindow(session_factory=session_factory)
+    window._master_password = MASTER_PASSWORD
+
+    with pytest.raises(DriverNotSupportedError):
+        window._switch_failover_pair(pair, to_secondary=True)
+
+
+def test_switch_failover_pair_non_netconf_device_raises(app, session_factory):
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1", protocol="SSH")
+        device.interfaces.extend(
+            [Interface(name="GigabitEthernet1"), Interface(name="GigabitEthernet2")]
+        )
+        session.commit()
+        primary, secondary = device.interfaces
+        pair = create_failover_pair(
+            session,
+            device_id=device.id,
+            primary_interface_id=primary.id,
+            secondary_interface_id=secondary.id,
+            destination_network="172.16.2.0/24",
+            next_hop="10.0.13.2",
+        )
+
+    window = MainWindow(session_factory=session_factory)
+    window._master_password = MASTER_PASSWORD
+
+    with pytest.raises(DriverNotSupportedError):
+        window._switch_failover_pair(pair, to_secondary=True)
+
+
+def test_apply_failover_switches_onto_secondary_via_netconf(app, session_factory):
+    pair = _seed_netconf_pair(session_factory)
+    window = MainWindow(session_factory=session_factory)
+    window._master_password = MASTER_PASSWORD
+
+    with patch("ui.main_window.NetconfDriver") as driver_cls:
+        handle = driver_cls.return_value.__enter__.return_value
+        handle.apply_failover.return_value = True
+
+        assert window._apply_failover(pair) is True
+
+        driver_cls.assert_called_once_with(
+            host="10.0.0.1",
+            username="admin",
+            password="cisco",
+            port=830,
+            destination_network="172.16.2.0/24",
+            next_hop="10.0.13.2",
+        )
+        handle.apply_failover.assert_called_once_with("GigabitEthernet2")
+
+
+def test_apply_failback_switches_onto_primary_via_netconf(app, session_factory):
+    pair = _seed_netconf_pair(session_factory)
+    window = MainWindow(session_factory=session_factory)
+    window._master_password = MASTER_PASSWORD
+
+    with patch("ui.main_window.NetconfDriver") as driver_cls:
+        handle = driver_cls.return_value.__enter__.return_value
+        handle.apply_failback.return_value = True
+
+        assert window._apply_failback(pair) is True
+
+        handle.apply_failback.assert_called_once_with("GigabitEthernet1")
+
+
+def test_apply_failback_propagates_driver_error(app, session_factory):
+    pair = _seed_netconf_pair(session_factory)
+    window = MainWindow(session_factory=session_factory)
+    window._master_password = MASTER_PASSWORD
+
+    with patch("ui.main_window.NetconfDriver") as driver_cls:
+        handle = driver_cls.return_value.__enter__.return_value
+        handle.apply_failback.side_effect = DriverError("NETCONF: izmjena rute nije uspjela")
+
+        with pytest.raises(DriverError):
+            window._apply_failback(pair)

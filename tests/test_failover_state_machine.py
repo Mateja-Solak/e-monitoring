@@ -183,3 +183,21 @@ def test_complete_failback_raises_outside_recovering(engine):
 
     with pytest.raises(ValueError):
         machine.complete_failback()
+
+
+def test_state_transition_updates_state_changed_at(engine):
+    pair_id, device_id = _seed_pair(engine)
+    Session = make_session_factory(engine)
+    with Session() as session:
+        before = session.get(FailoverPair, pair_id).state_changed_at
+
+    machine = _make_machine(
+        engine, pair_id, device_id, initial_state=FailoverState.FAILED_OVER, recover_threshold=1
+    )
+    machine.record_primary_health(True)
+    assert machine.state == FailoverState.RECOVERING
+
+    with Session() as session:
+        after = session.get(FailoverPair, pair_id).state_changed_at
+
+    assert after >= before

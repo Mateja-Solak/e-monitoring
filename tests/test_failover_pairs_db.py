@@ -180,3 +180,54 @@ def test_delete_failover_pair_removes_row(session_factory):
 def test_delete_failover_pair_missing_returns_false(session_factory):
     with session_factory() as session:
         assert delete_failover_pair(session, 999) is False
+
+
+def test_create_failover_pair_persists_route_config(session_factory):
+    device_id, primary_id, secondary_id = _seed_device_with_interfaces(session_factory)
+
+    with session_factory() as session:
+        pair = create_failover_pair(
+            session,
+            device_id=device_id,
+            primary_interface_id=primary_id,
+            secondary_interface_id=secondary_id,
+            destination_network="172.16.2.0/24",
+            next_hop="10.0.13.2",
+        )
+        pair_id = pair.id
+
+    with session_factory() as session:
+        [pair] = list_failover_pairs(session)
+        assert pair.id == pair_id
+        assert pair.destination_network == "172.16.2.0/24"
+        assert pair.next_hop == "10.0.13.2"
+
+
+def test_create_failover_pair_route_fields_must_be_set_together(session_factory):
+    device_id, primary_id, secondary_id = _seed_device_with_interfaces(session_factory)
+
+    with session_factory() as session:
+        with pytest.raises(ValueError):
+            create_failover_pair(
+                session,
+                device_id=device_id,
+                primary_interface_id=primary_id,
+                secondary_interface_id=secondary_id,
+                destination_network="172.16.2.0/24",
+                next_hop=None,
+            )
+        assert list_failover_pairs(session) == []
+
+
+def test_create_failover_pair_without_route_config_leaves_fields_none(session_factory):
+    device_id, primary_id, secondary_id = _seed_device_with_interfaces(session_factory)
+
+    with session_factory() as session:
+        pair = create_failover_pair(
+            session,
+            device_id=device_id,
+            primary_interface_id=primary_id,
+            secondary_interface_id=secondary_id,
+        )
+        assert pair.destination_network is None
+        assert pair.next_hop is None

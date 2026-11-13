@@ -122,3 +122,71 @@ def test_editing_existing_pair_updates_instead_of_creating(app, session_factory)
         pairs = list_failover_pairs(session)
         assert len(pairs) == 1
         assert pairs[0].hold_down_s == 120
+
+
+def test_save_persists_route_config(app, session_factory):
+    with session_factory() as session:
+        _seed_device_with_interfaces(session)
+        dialog = FailoverPairDialog(session)
+        dialog.primary_combo.setCurrentIndex(0)
+        dialog.secondary_combo.setCurrentIndex(1)
+        dialog.destination_network_edit.setText("172.16.2.0/24")
+        dialog.next_hop_edit.setText("10.0.13.2")
+
+        dialog._on_save()
+
+        [pair] = list_failover_pairs(session)
+        assert pair.destination_network == "172.16.2.0/24"
+        assert pair.next_hop == "10.0.13.2"
+
+
+def test_save_blocks_when_only_destination_network_filled(app, session_factory):
+    with session_factory() as session:
+        _seed_device_with_interfaces(session)
+        dialog = FailoverPairDialog(session)
+        dialog.primary_combo.setCurrentIndex(0)
+        dialog.secondary_combo.setCurrentIndex(1)
+        dialog.destination_network_edit.setText("172.16.2.0/24")
+
+        with patch("PySide6.QtWidgets.QMessageBox.warning") as warning:
+            dialog._on_save()
+            warning.assert_called_once()
+
+        assert list_failover_pairs(session) == []
+
+
+def test_save_blocks_invalid_route_config_format(app, session_factory):
+    with session_factory() as session:
+        _seed_device_with_interfaces(session)
+        dialog = FailoverPairDialog(session)
+        dialog.primary_combo.setCurrentIndex(0)
+        dialog.secondary_combo.setCurrentIndex(1)
+        dialog.destination_network_edit.setText("not-a-network")
+        dialog.next_hop_edit.setText("also-not-an-ip")
+
+        with patch("PySide6.QtWidgets.QMessageBox.warning") as warning:
+            dialog._on_save()
+            warning.assert_called_once()
+
+        assert list_failover_pairs(session) == []
+
+
+def test_editing_existing_pair_preloads_route_config(app, session_factory):
+    with session_factory() as session:
+        device = _seed_device_with_interfaces(session)
+        primary, secondary = device.interfaces
+        from db.failover_pairs import create_failover_pair
+
+        pair = create_failover_pair(
+            session,
+            device_id=device.id,
+            primary_interface_id=primary.id,
+            secondary_interface_id=secondary.id,
+            destination_network="172.16.2.0/24",
+            next_hop="10.0.13.2",
+        )
+
+        dialog = FailoverPairDialog(session, pair=pair)
+
+        assert dialog.destination_network_edit.text() == "172.16.2.0/24"
+        assert dialog.next_hop_edit.text() == "10.0.13.2"

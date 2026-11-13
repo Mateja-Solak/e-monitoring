@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 from typing import Optional
 
 from PySide6.QtWidgets import (
@@ -9,6 +10,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QHBoxLayout,
+    QLineEdit,
     QMessageBox,
     QRadioButton,
     QSpinBox,
@@ -65,6 +67,11 @@ class FailoverPairDialog(QDialog):
         self.hold_down_spin.setValue(DEFAULT_HOLD_DOWN_S)
         self.hold_down_spin.setSuffix(" s")
 
+        self.destination_network_edit = QLineEdit()
+        self.destination_network_edit.setPlaceholderText("npr. 172.16.2.0/24 (opciono)")
+        self.next_hop_edit = QLineEdit()
+        self.next_hop_edit.setPlaceholderText("npr. 10.0.13.2 (opciono)")
+
         form = QFormLayout()
         form.addRow("Uređaj:", self.device_combo)
         form.addRow("Primarni interfejs:", self.primary_combo)
@@ -75,6 +82,8 @@ class FailoverPairDialog(QDialog):
         mode_row.addWidget(self.manual_radio)
         form.addRow("Failback režim:", mode_row)
         form.addRow("Hold-down vrijeme:", self.hold_down_spin)
+        form.addRow("Odredišna mreža (floating ruta):", self.destination_network_edit)
+        form.addRow("Next-hop:", self.next_hop_edit)
 
         button_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -114,6 +123,23 @@ class FailoverPairDialog(QDialog):
         else:
             self.auto_radio.setChecked(True)
         self.hold_down_spin.setValue(pair.hold_down_s)
+        self.destination_network_edit.setText(pair.destination_network or "")
+        self.next_hop_edit.setText(pair.next_hop or "")
+
+    def _validated_route_config(self) -> Optional[tuple[Optional[str], Optional[str]]]:
+        """Returns (destination_network, next_hop), both None if left blank, or None on
+        invalid input (caller should show a warning)."""
+        destination_network = self.destination_network_edit.text().strip() or None
+        next_hop = self.next_hop_edit.text().strip() or None
+        if bool(destination_network) != bool(next_hop):
+            return None
+        if destination_network is not None:
+            try:
+                ipaddress.ip_network(destination_network, strict=False)
+                ipaddress.ip_address(next_hop)
+            except ValueError:
+                return None
+        return destination_network, next_hop
 
     def _on_save(self) -> None:
         device_id = self.device_combo.currentData()
@@ -131,6 +157,17 @@ class FailoverPairDialog(QDialog):
             )
             return
 
+        route_config = self._validated_route_config()
+        if route_config is None:
+            QMessageBox.warning(
+                self,
+                "Nevažeći unos",
+                "Odredišna mreža i next-hop moraju biti popunjeni zajedno i u ispravnom formatu"
+                " (npr. 172.16.2.0/24 i 10.0.13.2), ili oba prazna.",
+            )
+            return
+        destination_network, next_hop = route_config
+
         failback_mode = FailbackMode.MANUAL if self.manual_radio.isChecked() else FailbackMode.AUTO
         hold_down_s = self.hold_down_spin.value()
 
@@ -142,6 +179,8 @@ class FailoverPairDialog(QDialog):
                 secondary_interface_id=secondary_id,
                 failback_mode=failback_mode,
                 hold_down_s=hold_down_s,
+                destination_network=destination_network,
+                next_hop=next_hop,
             )
         else:
             update_failover_pair(
@@ -152,6 +191,8 @@ class FailoverPairDialog(QDialog):
                 secondary_interface_id=secondary_id,
                 failback_mode=failback_mode,
                 hold_down_s=hold_down_s,
+                destination_network=destination_network,
+                next_hop=next_hop,
             )
         self.accept()
 
