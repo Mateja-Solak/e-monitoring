@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -30,6 +30,8 @@ COLUMNS = [
     "Vrijeme posljednje promjene",
 ]
 
+STATUS_REFRESH_INTERVAL_MS = 3000
+
 MODE_LABELS = {FailbackMode.AUTO: "Automatski", FailbackMode.MANUAL: "Ručni"}
 STATE_LABELS = {
     FailoverState.NORMAL: "Normalno",
@@ -49,6 +51,10 @@ class FailoverPairsScreen(QDialog):
     (AUTO) or a human decision (MANUAL). Clicking it calls request_manual_failback
     (provided by the caller, wired to a live FailoverManager so the switch actually
     happens on the device) rather than touching the DB directly.
+
+    Status is polled every STATUS_REFRESH_INTERVAL_MS while the screen is open, so a
+    pair that flips to RECOVERING while a user is looking at this screen enables the
+    button without them having to close and reopen it.
     """
 
     def __init__(
@@ -67,6 +73,15 @@ class FailoverPairsScreen(QDialog):
         self.resize(950, 400)
         self._build_ui()
         self.refresh()
+
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setInterval(STATUS_REFRESH_INTERVAL_MS)
+        self._refresh_timer.timeout.connect(self.refresh)
+        self._refresh_timer.start()
+
+    def closeEvent(self, event) -> None:
+        self._refresh_timer.stop()
+        super().closeEvent(event)
 
     def _build_ui(self) -> None:
         self.table = QTableWidget(0, len(COLUMNS))
@@ -201,6 +216,8 @@ class FailoverPairsScreen(QDialog):
             return
         if not self._request_manual_failback(pair_id):
             QMessageBox.warning(
-                self, "Vrati na primarni", "Ručni failback nije uspio. Provjerite log za detalje."
+                self,
+                "Vrati na primarni",
+                "Ručni failback nije uspio. Razlog je zabilježen u sistemskim događajima.",
             )
         self.refresh()
