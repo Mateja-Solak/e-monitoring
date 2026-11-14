@@ -143,8 +143,23 @@ class FailoverStateMachine:
             if pair is not None:
                 pair.state = new_state
                 pair.state_changed_at = utcnow()
-            log_event(session, type=event_type, message=message, level=level, device_id=self.device_id)
+            log_event(
+                session,
+                type=event_type,
+                message=message,
+                level=level,
+                device_id=self.device_id,
+                interface_id=pair.primary_interface_id if pair is not None else None,
+            )
 
     def _log_event(self, event_type: EventType, level: EventLevel, message: str) -> None:
         with self._session_factory() as session:
-            log_event(session, type=event_type, message=message, level=level, device_id=self.device_id)
+            pair = session.get(FailoverPair, self.pair_id)
+            log_event(
+                session,
+                type=event_type,
+                message=message,
+                level=level,
+                device_id=self.device_id,
+                interface_id=pair.primary_interface_id if pair is not None else None,
+            )

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from db.models import Event, EventLevel, EventType
@@ -36,9 +36,10 @@ def list_events(
     type: Optional[EventType] = None,
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
+    limit: Optional[int] = None,
 ) -> list[Event]:
     """Read events, newest first, optionally filtered by uredjaj/tip/period."""
-    stmt = select(Event).order_by(Event.ts.desc())
+    stmt = select(Event).order_by(Event.ts.desc(), Event.id.desc())
     if device_id is not None:
         stmt = stmt.where(Event.device_id == device_id)
     if type is not None:
@@ -47,4 +48,11 @@ def list_events(
         stmt = stmt.where(Event.ts >= since)
     if until is not None:
         stmt = stmt.where(Event.ts <= until)
+    if limit is not None:
+        stmt = stmt.limit(limit)
     return list(session.scalars(stmt).all())
+
+
+def latest_event_id(session: Session) -> Optional[int]:
+    """Highest events.id (None if the table is empty); cheap check for new events (FE09)."""
+    return session.scalar(select(func.max(Event.id)))
