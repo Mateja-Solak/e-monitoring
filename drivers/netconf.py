@@ -40,16 +40,20 @@ def _static_route_edit_config(prefix: str, mask: str, next_hop: str, delete: boo
     and the failover route (same prefix via 10.0.13.2) are therefore the SAME list entry,
     so a delete must target only the failover fwd-list entry - deleting the whole
     ip-route-interface-forwarding-list entry would also remove the primary route.
+
+    The payload is rooted in <config> (base namespace): ncclient's edit_config rejects
+    anything else with XMLError before sending it to the device.
     """
     op_attr = ' nc:operation="delete"' if delete else ""
     return (
-        f'<native xmlns="{CISCO_NATIVE_NS}" xmlns:nc="{NETCONF_BASE_NS}">'
+        f'<config xmlns="{NETCONF_BASE_NS}" xmlns:nc="{NETCONF_BASE_NS}">'
+        f'<native xmlns="{CISCO_NATIVE_NS}">'
         "<ip><route>"
         "<ip-route-interface-forwarding-list>"
         f"<prefix>{prefix}</prefix><mask>{mask}</mask>"
         f"<fwd-list{op_attr}><fwd>{next_hop}</fwd></fwd-list>"
         "</ip-route-interface-forwarding-list>"
-        "</route></ip></native>"
+        "</route></ip></native></config>"
     )
 
 

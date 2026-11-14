@@ -27,6 +27,8 @@ Test spaja prave komponente onako kako ih spaja `MainWindow`: `PollingService` �
 |---|---|---|
 | 1 | `PollingService` je emitovao `interface_state_changed` samo pri **promjeni** stanja, a `FailoverManager` je bio spojen na taj signal. State machine traži 3 uzastopne neuspjele provjere, ali je dobijao samo jednu, pa se failover u aplikaciji **nikad ne bi pokrenuo** (isto važi za oporavak i failback). Unit testovi to nisu uhvatili jer zovu `handle_interface_state_changed` direktno više puta. | Novi signal `PollingService.interface_polled`, koji se emituje za svaki interfejs na **svakom** pollu. `MainWindow` na njega spaja `FailoverManager`. |
 | 2 | U `Cisco-IOS-XE-native` modelu statička ruta ima ključ `prefix + mask`, a next-hopovi su u ugniježđenoj `fwd-list`. Primarna ruta (`172.16.2.0/24 via 10.0.12.2`) i failover ruta (`via 10.0.13.2`) su isti entry. `apply_failback` je brisao cijeli entry, **zajedno s primarnom rutom**, a provjera nakon failovera je gledala samo prefix/mask, pa je uvijek prolazila. | `NetconfDriver` sada briše i provjerava samo `fwd-list` entry failover next-hopa. Primarni next-hop ostaje netaknut. |
+| 3 | Nađeno tek na labu. IOS-XE 17.3 u `/interfaces` (ietf-interfaces) vraća samo konfiguraciju, a `admin-status`, `oper-status` i brojači su samo u starom `/interfaces-state`. `enumerate_interfaces` je zato za sve interfejse vraćao `unknown`, pa bi polling primarni link uvijek vidio kao pao i odmah pokrenuo failover. Brojači saobraćaja su takođe bili prazni. | `enumerate_interfaces` čita i `/interfaces-state`, a `_parse_ietf_interfaces` spaja oba odgovora po imenu interfejsa. |
+| 4 | Nađeno tek na labu. `_static_route_edit_config` je vraćao `<native>` bez `<config>` omotača. ncclient takav payload odbija (`XMLError`) prije slanja, pa su `apply_failover` i `apply_failback` na pravom ruteru **uvijek** padali. Unit testovi mockuju `edit_config`, pa to nisu uhvatili. | Payload je ukorijenjen u `<config>` (base namespace). Test provjerava payload ncclient-ovom validacijom. |
 
 ## 2. Ručni test na GNS3 labu
 
@@ -84,9 +86,20 @@ Baza je u `%LOCALAPPDATA%\E-Monitoring\emonitoring.db` (ili putanja iz `EMON_DB_
 
 | Datum | Scenarij | Prekid (izgubljeni pingovi) | Pad → failover | Oporavak → failback | Prolazi |
 |---|---|---|---|---|---|
-| | A (auto) | | | | |
-| | B (ručni) | | | | |
+| 2026-11-14 | A (auto, hold-down 30 s) | 12 od 15 | 14,1 s | 58,2 s (od toga 31,2 s hold-down) | ✅ |
+| 2026-11-14 | B (ručni) | 12 od 15 | 13,9 s | 2,7 s od potvrde | ✅ |
 
 Napomene s testiranja:
 
--
+- Test je izveden skriptom koja spaja prave komponente (`PollingService` → `FailoverManager` → `MainWindow._switch_failover_pair` → `NetconfDriver`) prema R1 i R2, bez GUI-ja. Gi2 je gašen i paljen preko NETCONF-a na oba rutera istovremeno. Saobraćaj je provjeravan pingom s R1 (izvor `172.16.1.1`, LAN1) prema PC2 `172.16.2.10` jednom u sekundi, umjesto VPCS `ping -t`.
+- Provjereno u oba scenarija (36/36 provjera):
+  - failover oba para; RIB via `10.0.13.2` / `10.0.23.2`; primarna ruta ostaje u configu
+  - ping prolazi preko R3
+  - prelaz u RECOVERING nakon oporavka
+  - A: failback tek nakon isteka hold-down timera
+  - B: stanje ostaje `recovering` 70 s, failover ruta ostaje, ručni failback radi
+  - nakon failbacka: samo primarna ruta u RIB-u i configu (popravka #2); ping prolazi
+- Redoslijed događaja u `events` za svaki par: `link_down` → `failover` → `link_up` → `failback`.
+- Od `no shutdown` do RECOVERING prođe 21–27 s, a ne ~15 s. CSR1000v-u treba nekoliko sekundi da Gi2 nakon `no shutdown` pređe u `up/up`, pa tek onda počinju 3 uspješne provjere.
+- Prikaz na grafu i dugme „Vrati na primarni” u GUI-ju nisu ručno provjereni u ovom prolazu. Ručni failback je pozvan direktno kroz `FailoverManager.request_manual_failback`, istu metodu koju dugme poziva.
+- Poruke događaja kažu „nakon 3 provjera” (gramatički: „provjere”).

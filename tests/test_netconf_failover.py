@@ -180,3 +180,15 @@ def test_apply_failback_raises_when_failover_next_hop_still_present_with_primary
 
     with pytest.raises(DriverError, match="i dalje prisutna"):
         driver.apply_failback("GigabitEthernet2")
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_static_route_payload_passes_ncclient_edit_config_validation(delete):
+    """ncclient edit_config traži da payload bude ukorijenjen u <config> (base ns);
+    inače baca XMLError prije slanja, pa failover na pravom ruteru nikad ne prođe."""
+    from ncclient.xml_ import qualify, validated_element
+
+    from drivers.netconf import _static_route_edit_config
+
+    config = _static_route_edit_config("172.16.2.0", "255.255.255.0", "10.0.13.2", delete=delete)
+    validated_element(config, ("config", qualify("config")))
