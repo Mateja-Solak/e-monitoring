@@ -145,4 +145,5 @@ class FailoverManager(QObject):
                 level=EventLevel.ERROR,
                 message=message,
                 device_id=pair.device_id,
+                interface_id=pair.primary_interface_id,
             )

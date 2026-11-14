@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -31,6 +32,7 @@ from failover.manager import FailoverManager
 from monitoring.polling import PollingService
 from ui.device_detail_panel import DeviceDetailPanel
 from ui.device_dialog import DeviceDialog
+from ui.event_log_view import EventLogWidget
 from ui.failover_pairs_screen import FailoverPairsScreen
 from ui.topology_graph_view import TopologyGraphWidget
 
@@ -119,12 +121,23 @@ class MainWindow(QMainWindow):
         middle_splitter.setSizes([400, 250])
         splitter.addWidget(middle_splitter)
 
+        splitter.setSizes([250, 850])
+
+        # Log (FE09) ide u donji panel preko cijele širine: tabela događaja iz baze
+        # ima 5 kolona i ne staje u uski bočni panel. "Poruke" zadržava kratke
+        # poruke aplikacije koje se ne pišu u bazu (npr. uređaj nedostupan).
+        self.event_log = EventLogWidget(self._session_factory)
         self.log_panel = QPlainTextEdit()
         self.log_panel.setReadOnly(True)
-        splitter.addWidget(self._panel("Log", self.log_panel))
+        self.log_tabs = QTabWidget()
+        self.log_tabs.addTab(self.event_log, "Događaji")
+        self.log_tabs.addTab(self.log_panel, "Poruke")
 
-        splitter.setSizes([250, 550, 300])
-        self.setCentralWidget(splitter)
+        root_splitter = QSplitter(Qt.Orientation.Vertical)
+        root_splitter.addWidget(splitter)
+        root_splitter.addWidget(self._panel("Log", self.log_tabs))
+        root_splitter.setSizes([420, 280])
+        self.setCentralWidget(root_splitter)
 
     @staticmethod
     def _panel(title: str, content: QWidget, extra_layout=None) -> QGroupBox:
@@ -173,6 +186,7 @@ class MainWindow(QMainWindow):
                 item.setData(Qt.ItemDataRole.UserRole, device.id)
                 self.device_list.addItem(item)
             self.graph_area.load_topology(session)
+        self.event_log.reload_devices()
         self.set_device_count(self.device_list.count())
         if self._master_password is not None:
             self._start_polling()
