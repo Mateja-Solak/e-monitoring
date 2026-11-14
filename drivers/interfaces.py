@@ -64,23 +64,52 @@ def _parse_xml(xml_text: str) -> ET.Element:
         raise DriverError(f"neočekivan XML izlaz sa uređaja ({exc})") from exc
 
 
-def _parse_ietf_interfaces(xml_text: str) -> tuple[list[Interface], list[Counters]]:
-    root = _parse_xml(xml_text)
+def _parse_ietf_interfaces(*xml_texts: str) -> tuple[list[Interface], list[Counters]]:
+    """Parse ietf-interfaces replies, merging /interfaces and /interfaces-state by name.
+
+    IOS-XE 17.3 (CSR1000v in the GNS3 lab) returns only configuration under /interfaces
+    (name, description, enabled, ipv4) and keeps operational data (admin-status,
+    oper-status, phys-address, speed, statistics) in the deprecated /interfaces-state
+    subtree. Newer NMDA devices put everything under /interfaces. Either layout, or both
+    replies passed as separate xml_texts, yields one Interface per name.
+    """
+    by_name: dict[str, list[ET.Element]] = {}
+    for xml_text in xml_texts:
+        root = _parse_xml(xml_text)
+        for container in root.iter():
+            if _local(container.tag) not in ("interfaces", "interfaces-state"):
+                continue
+            for iface_el in container:
+                if _local(iface_el.tag) != "interface":
+                    continue
+                name = _child_text(iface_el, "name")
+                if name:
+                    by_name.setdefault(name, []).append(iface_el)
+
     interfaces: list[Interface] = []
     counters: list[Counters] = []
 
-    for iface_el in root.iter():
-        if _local(iface_el.tag) != "interface":
-            continue
-        name = _child_text(iface_el, "name")
-        if not name:
-            continue
+    for name, elements in by_name.items():
 
-        speed_text = _child_text(iface_el, "speed")
+        def leaf(leaf_name: str) -> Optional[str]:
+            for element in elements:
+                value = _child_text(element, leaf_name)
+                if value:
+                    return value
+            return None
+
+        def descendant(tag: str) -> Optional[ET.Element]:
+            for element in elements:
+                found = _find_descendant(element, tag)
+                if found is not None:
+                    return found
+            return None
+
+        speed_text = leaf("speed")
         speed_mbps = int(speed_text) // 1_000_000 if speed_text else None
 
         ip_address = None
-        ipv4_el = _find_descendant(iface_el, "ipv4")
+        ipv4_el = descendant("ipv4")
         if ipv4_el is not None:
             address_el = _find_descendant(ipv4_el, "address")
             if address_el is not None:
@@ -89,20 +118,20 @@ def _parse_ietf_interfaces(xml_text: str) -> tuple[list[Interface], list[Counter
         interfaces.append(
             Interface(
                 name=name,
-                admin_status=_child_text(iface_el, "admin-status") or "unknown",
-                oper_status=_child_text(iface_el, "oper-status") or "unknown",
+                admin_status=leaf("admin-status") or "unknown",
+                oper_status=leaf("oper-status") or "unknown",
                 ip_address=ip_address,
-                mac_address=_child_text(iface_el, "phys-address"),
+                mac_address=leaf("phys-address"),
                 speed_mbps=speed_mbps,
-                description=_child_text(iface_el, "description"),
+                description=leaf("description"),
             )
         )
 
-        stats_el = _find_descendant(iface_el, "statistics")
+        stats_el = descendant("statistics")
         if stats_el is not None:
 
-            def stat(leaf: str) -> int:
-                value = _child_text(stats_el, leaf)
+            def stat(leaf_name: str) -> int:
+                value = _child_text(stats_el, leaf_name)
                 return int(value) if value else 0
 
             counters.append(
@@ -263,7 +292,15 @@ def enumerate_interfaces(
             modules = {extract_module_name(cap) for cap in nd.get_capabilities()}
             if "ietf-interfaces" in modules:
                 xml_text = nd.get(filter=("subtree", f'<interfaces xmlns="{IETF_INTERFACES_NS}"/>'))
-                return _parse_ietf_interfaces(xml_text)
+                # Pre-NMDA devices (IOS-XE 17.3) keep admin/oper status and counters only
+                # in /interfaces-state; NMDA devices may not implement it at all.
+                try:
+                    state_xml = nd.get(
+                        filter=("subtree", f'<interfaces-state xmlns="{IETF_INTERFACES_NS}"/>')
+                    )
+                except DriverError:
+                    state_xml = "<data/>"
+                return _parse_ietf_interfaces(xml_text, state_xml)
             if "openconfig-interfaces" in modules:
                 xml_text = nd.get(
                     filter=("subtree", f'<interfaces xmlns="{OPENCONFIG_INTERFACES_NS}"/>')

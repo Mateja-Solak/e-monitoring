@@ -14,6 +14,22 @@ ROUTE_PRESENT_XML = (
     "<fwd-list><fwd>10.0.13.2</fwd></fwd-list>"
     "</ip-route-interface-forwarding-list></route></ip></native></data>"
 )
+# Primarna ruta iz lab/configs/R1.cfg: isti prefix/mask, drugi next-hop.
+ONLY_PRIMARY_ROUTE_XML = (
+    '<data><native xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-native">'
+    "<ip><route><ip-route-interface-forwarding-list>"
+    "<prefix>172.16.2.0</prefix><mask>255.255.255.0</mask>"
+    "<fwd-list><fwd>10.0.12.2</fwd></fwd-list>"
+    "</ip-route-interface-forwarding-list></route></ip></native></data>"
+)
+PRIMARY_AND_FAILOVER_ROUTE_XML = (
+    '<data><native xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-native">'
+    "<ip><route><ip-route-interface-forwarding-list>"
+    "<prefix>172.16.2.0</prefix><mask>255.255.255.0</mask>"
+    "<fwd-list><fwd>10.0.12.2</fwd></fwd-list>"
+    "<fwd-list><fwd>10.0.13.2</fwd></fwd-list>"
+    "</ip-route-interface-forwarding-list></route></ip></native></data>"
+)
 ROUTE_ABSENT_XML = (
     '<data><native xmlns="http://cisco.com/ns/yang/Cisco-IOS-XE-native"><ip><route/></ip></native></data>'
 )
@@ -128,3 +144,51 @@ def test_apply_failover_raises_driver_error_on_malformed_verification_xml():
 
     with pytest.raises(DriverError, match="neočekivan"):
         driver.apply_failover("GigabitEthernet3")
+
+
+def test_apply_failback_deletes_only_failover_next_hop_not_primary_route():
+    """Primarna ruta (via 10.0.12.2) dijeli prefix/mask s failover rutom; failback smije
+    obrisati samo fwd-list entry za 10.0.13.2, ne cijeli route entry (BE19)."""
+    driver = make_driver_with_session([])
+    driver._session.get.return_value = MagicMock(data_xml=ONLY_PRIMARY_ROUTE_XML)
+
+    assert driver.apply_failback("GigabitEthernet2") is True
+
+    config = driver._session.edit_config.call_args.kwargs["config"]
+    assert '<fwd-list nc:operation="delete"><fwd>10.0.13.2</fwd></fwd-list>' in config
+    assert '<ip-route-interface-forwarding-list nc:operation' not in config
+
+
+def test_apply_failover_not_confirmed_when_only_primary_next_hop_present():
+    driver = make_driver_with_session([])
+    driver._session.get.return_value = MagicMock(data_xml=ONLY_PRIMARY_ROUTE_XML)
+
+    with pytest.raises(DriverError, match="nije potvrđen"):
+        driver.apply_failover("GigabitEthernet3")
+
+
+def test_apply_failover_confirmed_alongside_primary_next_hop():
+    driver = make_driver_with_session([])
+    driver._session.get.return_value = MagicMock(data_xml=PRIMARY_AND_FAILOVER_ROUTE_XML)
+
+    assert driver.apply_failover("GigabitEthernet3") is True
+
+
+def test_apply_failback_raises_when_failover_next_hop_still_present_with_primary():
+    driver = make_driver_with_session([])
+    driver._session.get.return_value = MagicMock(data_xml=PRIMARY_AND_FAILOVER_ROUTE_XML)
+
+    with pytest.raises(DriverError, match="i dalje prisutna"):
+        driver.apply_failback("GigabitEthernet2")
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_static_route_payload_passes_ncclient_edit_config_validation(delete):
+    """ncclient edit_config traži da payload bude ukorijenjen u <config> (base ns);
+    inače baca XMLError prije slanja, pa failover na pravom ruteru nikad ne prođe."""
+    from ncclient.xml_ import qualify, validated_element
+
+    from drivers.netconf import _static_route_edit_config
+
+    config = _static_route_edit_config("172.16.2.0", "255.255.255.0", "10.0.13.2", delete=delete)
+    validated_element(config, ("config", qualify("config")))

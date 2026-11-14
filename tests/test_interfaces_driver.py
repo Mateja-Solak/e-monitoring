@@ -234,3 +234,74 @@ def test_enumerate_interfaces_falls_back_to_ssh_on_malformed_netconf_xml(mock_ne
 
     assert interfaces[0].name == "GigabitEthernet1"
     mock_sd.execute_command.assert_called_once_with("show interfaces")
+
+
+# IOS-XE 17.3 (CSR1000v u GNS3 labu): /interfaces nosi samo konfiguraciju, a
+# admin/oper status i brojači su samo u /interfaces-state.
+IOSXE_173_CONFIG_XML = """
+<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+  <interfaces xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces">
+    <interface>
+      <name>GigabitEthernet2</name>
+      <description>PRIMARNI-do-R2</description>
+      <enabled>true</enabled>
+      <ipv4 xmlns="urn:ietf:params:xml:ns:yang:ietf-ip">
+        <address><ip>10.0.12.1</ip><netmask>255.255.255.252</netmask></address>
+      </ipv4>
+    </interface>
+  </interfaces>
+</data>
+"""
+
+IOSXE_173_STATE_XML = """
+<data xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+  <interfaces-state xmlns="urn:ietf:params:xml:ns:yang:ietf-interfaces">
+    <interface>
+      <name>GigabitEthernet2</name>
+      <admin-status>down</admin-status>
+      <oper-status>down</oper-status>
+      <phys-address>0c:d2:8d:0b:00:01</phys-address>
+      <speed>1000000000</speed>
+      <statistics>
+        <in-octets>1000</in-octets>
+        <out-octets>2000</out-octets>
+      </statistics>
+    </interface>
+  </interfaces-state>
+</data>
+"""
+
+
+def test_parse_ietf_interfaces_merges_config_and_interfaces_state():
+    interfaces, counters = _parse_ietf_interfaces(IOSXE_173_CONFIG_XML, IOSXE_173_STATE_XML)
+
+    assert len(interfaces) == 1
+    iface = interfaces[0]
+    assert iface.name == "GigabitEthernet2"
+    assert iface.admin_status == "down"
+    assert iface.oper_status == "down"
+    assert iface.ip_address == "10.0.12.1"
+    assert iface.description == "PRIMARNI-do-R2"
+    assert iface.mac_address == "0c:d2:8d:0b:00:01"
+    assert iface.speed_mbps == 1000
+
+    assert len(counters) == 1
+    assert counters[0].rx_bytes == 1000
+    assert counters[0].tx_bytes == 2000
+
+
+@patch("drivers.interfaces.SSHDriver")
+@patch("drivers.interfaces.NetconfDriver")
+def test_enumerate_interfaces_reads_interfaces_state_for_status(mock_netconf_cls, mock_ssh_cls):
+    mock_nd = MagicMock()
+    mock_nd.get_capabilities.return_value = [
+        "urn:ietf:params:xml:ns:yang:ietf-interfaces?module=ietf-interfaces&revision=2014-05-08",
+    ]
+    mock_nd.get.side_effect = [IOSXE_173_CONFIG_XML, IOSXE_173_STATE_XML]
+    mock_netconf_cls.return_value.__enter__.return_value = mock_nd
+
+    interfaces, _ = enumerate_interfaces(host="192.168.245.11", username="admin", password="x")
+
+    assert interfaces[0].admin_status == "down"
+    assert mock_nd.get.call_count == 2
+    mock_ssh_cls.assert_not_called()

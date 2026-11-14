@@ -32,18 +32,28 @@ def _prefix_to_network_mask(destination_network: str) -> tuple[str, str]:
     return str(net.network_address), str(net.netmask)
 
 
-def _static_route_edit_config(prefix: str, mask: str, next_hop: Optional[str], delete: bool = False) -> str:
-    """Build edit-config XML for a single Cisco-IOS-XE-native static route (floating route)."""
+def _static_route_edit_config(prefix: str, mask: str, next_hop: str, delete: bool = False) -> str:
+    """Build edit-config XML for one next-hop of a Cisco-IOS-XE-native static route.
+
+    In Cisco-IOS-XE-native the route list is keyed by (prefix, mask) and next-hops are a
+    nested fwd-list keyed by fwd. The primary route (e.g. 172.16.2.0/24 via 10.0.12.2)
+    and the failover route (same prefix via 10.0.13.2) are therefore the SAME list entry,
+    so a delete must target only the failover fwd-list entry - deleting the whole
+    ip-route-interface-forwarding-list entry would also remove the primary route.
+
+    The payload is rooted in <config> (base namespace): ncclient's edit_config rejects
+    anything else with XMLError before sending it to the device.
+    """
     op_attr = ' nc:operation="delete"' if delete else ""
-    fwd = f"<fwd-list><fwd>{next_hop}</fwd></fwd-list>" if next_hop and not delete else ""
     return (
-        f'<native xmlns="{CISCO_NATIVE_NS}" xmlns:nc="{NETCONF_BASE_NS}">'
+        f'<config xmlns="{NETCONF_BASE_NS}" xmlns:nc="{NETCONF_BASE_NS}">'
+        f'<native xmlns="{CISCO_NATIVE_NS}">'
         "<ip><route>"
-        f'<ip-route-interface-forwarding-list{op_attr}>'
+        "<ip-route-interface-forwarding-list>"
         f"<prefix>{prefix}</prefix><mask>{mask}</mask>"
-        f"{fwd}"
+        f"<fwd-list{op_attr}><fwd>{next_hop}</fwd></fwd-list>"
         "</ip-route-interface-forwarding-list>"
-        "</route></ip></native>"
+        "</route></ip></native></config>"
     )
 
 
@@ -182,7 +192,8 @@ class NetconfDriver(DeviceDriver):
                     pass
             raise DriverError(f"NETCONF: izmjena rute na {self.host} nije uspjela ({exc})") from exc
 
-    def _static_route_exists(self, prefix: str, mask: str) -> bool:
+    def _static_route_exists(self, prefix: str, mask: str, next_hop: str) -> bool:
+        """True if prefix/mask has next_hop in its fwd-list (other next-hops are ignored)."""
         xml_text = self.get(filter=("subtree", f'<native xmlns="{CISCO_NATIVE_NS}"><ip><route/></ip></native>'))
         try:
             root = ET.fromstring(xml_text)
@@ -193,8 +204,14 @@ class NetconfDriver(DeviceDriver):
                 continue
             entry_prefix = next((c.text for c in entry if _local(c.tag) == "prefix"), None)
             entry_mask = next((c.text for c in entry if _local(c.tag) == "mask"), None)
-            if entry_prefix == prefix and entry_mask == mask:
-                return True
+            if entry_prefix != prefix or entry_mask != mask:
+                continue
+            for fwd_entry in entry:
+                if _local(fwd_entry.tag) != "fwd-list":
+                    continue
+                fwd = next((c.text for c in fwd_entry if _local(c.tag) == "fwd"), None)
+                if fwd == next_hop:
+                    return True
         return False
 
     def _require_route_config(self) -> tuple[str, str]:
@@ -212,7 +229,7 @@ class NetconfDriver(DeviceDriver):
         prefix, mask = _prefix_to_network_mask(destination_network)
         self._apply_static_route_change(_static_route_edit_config(prefix, mask, next_hop))
 
-        if not self._static_route_exists(prefix, mask):
+        if not self._static_route_exists(prefix, mask, next_hop):
             try:
                 self._apply_static_route_change(_static_route_edit_config(prefix, mask, next_hop, delete=True))
             except DriverError:
@@ -223,12 +240,13 @@ class NetconfDriver(DeviceDriver):
         return True
 
     def apply_failback(self, target_interface: str) -> bool:
-        """Revert a previously applied failover by removing the floating static route."""
+        """Revert a previously applied failover by removing only the failover next-hop
+        (self.next_hop) from the static route; the primary next-hop stays untouched."""
         destination_network, next_hop = self._require_route_config()
         prefix, mask = _prefix_to_network_mask(destination_network)
         self._apply_static_route_change(_static_route_edit_config(prefix, mask, next_hop, delete=True))
 
-        if self._static_route_exists(prefix, mask):
+        if self._static_route_exists(prefix, mask, next_hop):
             raise DriverError(
                 f"NETCONF: apply_failback na {self.host} nije potvrđen, ruta je i dalje prisutna"
             )

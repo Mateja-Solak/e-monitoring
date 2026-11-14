@@ -218,3 +218,24 @@ def test_start_stop_runs_poll_once_periodically(engine):
         service.stop()
 
     assert poll_spy.call_count >= 2
+
+
+def test_interface_polled_is_emitted_on_every_poll_even_without_change(engine):
+    """FailoverManager broji uzastopne provjere, pa mu treba signal na svakom pollu (BE19)."""
+    device_id = _seed_device(engine)
+    service = _make_service(engine, [device_id])
+
+    changed, polled = [], []
+    service.interface_state_changed.connect(lambda *args: changed.append(args))
+    service.interface_polled.connect(lambda *args: polled.append(args))
+
+    result = (
+        [Interface(name="GigabitEthernet1", admin_status="up", oper_status="down")],
+        [Counters(interface="GigabitEthernet1", rx_bytes=0, tx_bytes=0, rx_packets=0, tx_packets=0)],
+    )
+    with patch("monitoring.polling.enumerate_interfaces", return_value=result):
+        for _ in range(3):
+            service.poll_once()
+
+    assert changed == [(device_id, "GigabitEthernet1", True, False)]
+    assert polled == [(device_id, "GigabitEthernet1", True, False)] * 3

@@ -34,6 +34,9 @@ class PollingService(QObject):
     """
 
     interface_state_changed = Signal(int, str, bool, bool)  # device_id, interface, admin_up, oper_up
+    # Emitted for every interface on EVERY successful poll (not only on change), so that
+    # FailoverManager can count consecutive health checks (fail/recover thresholds, BE14).
+    interface_polled = Signal(int, str, bool, bool)  # device_id, interface, admin_up, oper_up
     traffic_sample = Signal(int, str, float, float)  # device_id, interface, in_bps, out_bps
     device_unreachable = Signal(int, str)  # device_id, error message
     device_reachable = Signal(int)  # device_id, emitted after each successful poll (FE04 status)
@@ -108,6 +111,9 @@ class PollingService(QObject):
             now = time.monotonic()
             for iface in interfaces:
                 self._emit_state_if_changed(device_id, iface)
+                self.interface_polled.emit(
+                    device_id, iface.name, iface.admin_status == "up", iface.oper_status == "up"
+                )
             for counter in counters:
                 self._update_traffic(session, device_id, counter, now, saved_rows)
             session.commit()
