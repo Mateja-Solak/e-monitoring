@@ -131,10 +131,19 @@ def load_event_rows(
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
     limit: int = MAX_ROWS,
+    after_id: Optional[int] = None,
+    up_to_id: Optional[int] = None,
 ) -> list[EventRow]:
     """Events newest first, with device/interface ids resolved to readable names."""
     events = list_events(
-        session, device_id=device_id, type=event_type, since=since, until=until, limit=limit
+        session,
+        device_id=device_id,
+        type=event_type,
+        since=since,
+        until=until,
+        limit=limit,
+        after_id=after_id,
+        up_to_id=up_to_id,
     )
     device_names: dict[int, str] = {}
     interface_names: dict[int, str] = {}

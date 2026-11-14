@@ -15,16 +15,18 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
+    QStyle,
+    QSystemTrayIcon,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer
 
 from db.credentials import MasterPasswordError, get_device_credentials
 from db.devices import delete_device, list_devices
 from db.engine import make_engine, make_session_factory
-from db.models import Device, FailoverPair
+from db.models import Device, EventLevel, FailoverPair
 from discovery.topology import discover_topology, make_db_credential_provider
 from drivers.base import DriverError, DriverNotSupportedError
 from drivers.netconf import NetconfDriver
@@ -34,9 +36,19 @@ from ui.device_detail_panel import DeviceDetailPanel
 from ui.device_dialog import DeviceDialog
 from ui.event_log_view import EventLogWidget
 from ui.failover_pairs_screen import FailoverPairsScreen
+from ui.notifications import (
+    Notification,
+    NotificationBanner,
+    NotificationCenter,
+    NotificationSettingsDialog,
+    default_qsettings,
+    load_notification_settings,
+    save_notification_settings,
+)
 from ui.topology_graph_view import TopologyGraphWidget
 
 FAILBACK_TIMER_INTERVAL_MS = 5000
+TRAY_MESSAGE_MS = 10000
 
 UNKNOWN_STATUS = "Nepoznato"
 REACHABLE_STATUS = "Dostupan"
@@ -53,7 +65,7 @@ class MainWindow(QMainWindow):
     interface table current without any manual refresh.
     """
 
-    def __init__(self, session_factory=None) -> None:
+    def __init__(self, session_factory=None, settings: Optional[QSettings] = None) -> None:
         super().__init__()
         self.setWindowTitle("E-Monitoring")
         self.resize(1100, 700)
@@ -64,10 +76,13 @@ class MainWindow(QMainWindow):
         self._failover_manager: Optional[FailoverManager] = None
         self._device_status: dict[int, str] = {}
         self._selected_device_id_for_detail: Optional[int] = None
+        self._qsettings = settings if settings is not None else default_qsettings()
+        self._notification_settings = load_notification_settings(self._qsettings)
 
         self._build_menu_bar()
         self._build_central_widget()
         self._build_status_bar()
+        self._build_notifications()
         self.refresh_device_list()
 
         self._failback_timer = QTimer(self)
@@ -79,6 +94,9 @@ class MainWindow(QMainWindow):
         menu_bar = self.menuBar()
 
         file_menu = menu_bar.addMenu("&Fajl")
+        notification_settings_action = file_menu.addAction("Postavke &obavijesti...")
+        notification_settings_action.triggered.connect(self._on_open_notification_settings)
+        file_menu.addSeparator()
         exit_action = file_menu.addAction("&Izlaz")
         exit_action.triggered.connect(self.close)
 
@@ -137,7 +155,15 @@ class MainWindow(QMainWindow):
         root_splitter.addWidget(splitter)
         root_splitter.addWidget(self._panel("Log", self.log_tabs))
         root_splitter.setSizes([420, 280])
-        self.setCentralWidget(root_splitter)
+
+        # FE10: upozorenje u aplikaciji iznad svih panela.
+        self.notification_banner = NotificationBanner()
+        central = QWidget()
+        central_layout = QVBoxLayout(central)
+        central_layout.setContentsMargins(0, 0, 0, 0)
+        central_layout.addWidget(self.notification_banner)
+        central_layout.addWidget(root_splitter, 1)
+        self.setCentralWidget(central)
 
     @staticmethod
     def _panel(title: str, content: QWidget, extra_layout=None) -> QGroupBox:
@@ -163,7 +189,61 @@ class MainWindow(QMainWindow):
         text = "Polling: aktivan" if running else "Polling: zaustavljen"
         self.polling_status_label.setText(text)
 
+    # -- notifications (FE10) ------------------------------------------
+
+    def _build_notifications(self) -> None:
+        self._tray_icon: Optional[QSystemTrayIcon] = None
+        if QSystemTrayIcon.isSystemTrayAvailable():
+            icon = self.windowIcon()
+            if icon.isNull():
+                icon = self.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+            self._tray_icon = QSystemTrayIcon(icon, self)
+            self._tray_icon.setToolTip("E-Monitoring")
+        self._apply_notification_settings()
+
+        self.notification_center = NotificationCenter(
+            self._session_factory, self._notification_settings, parent=self
+        )
+        self.notification_center.notify.connect(self._on_notification)
+
+    def _apply_notification_settings(self) -> None:
+        if self._tray_icon is not None:
+            s = self._notification_settings
+            self._tray_icon.setVisible(s.enabled and s.system)
+        if not self._notification_settings.enabled or not self._notification_settings.in_app:
+            self.notification_banner.hide()
+
+    def _on_notification(self, notification: Notification) -> None:
+        s = self._notification_settings
+        if s.in_app:
+            self.notification_banner.show_notification(notification)
+        if s.system and self._tray_icon is not None and self._tray_icon.isVisible():
+            icon = {
+                EventLevel.ERROR: QSystemTrayIcon.MessageIcon.Critical,
+                EventLevel.WARNING: QSystemTrayIcon.MessageIcon.Warning,
+            }.get(notification.level, QSystemTrayIcon.MessageIcon.Information)
+            self._tray_icon.showMessage(notification.title, notification.body, icon, TRAY_MESSAGE_MS)
+        self.log_panel.appendPlainText(f"Obavijest: {notification.title}")
+
+    def _on_open_notification_settings(self) -> None:
+        dialog = NotificationSettingsDialog(
+            self._notification_settings,
+            system_available=self._tray_icon is not None,
+            parent=self,
+        )
+        if dialog.exec() == NotificationSettingsDialog.DialogCode.Accepted:
+            self.set_notification_settings(dialog.result_settings())
+
+    def set_notification_settings(self, settings) -> None:
+        self._notification_settings = settings
+        self.notification_center.settings = settings
+        save_notification_settings(self._qsettings, settings)
+        self._apply_notification_settings()
+
     def closeEvent(self, event) -> None:
+        self.notification_center.stop()
+        if self._tray_icon is not None:
+            self._tray_icon.hide()
         self._failback_timer.stop()
         if self._polling_service is not None:
             self._polling_service.stop()
