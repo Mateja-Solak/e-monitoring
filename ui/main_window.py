@@ -293,7 +293,9 @@ class MainWindow(QMainWindow):
             self._failover_manager.state_changed.connect(self._on_failover_state_changed)
         else:
             self._failover_manager.reload_pairs()
-        self._polling_service.interface_state_changed.connect(
+        # interface_polled (svaki poll), ne interface_state_changed (samo promjena):
+        # state machine broji uzastopne provjere za fail/recover prag.
+        self._polling_service.interface_polled.connect(
             self._failover_manager.handle_interface_state_changed
         )
 

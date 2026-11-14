@@ -14,10 +14,11 @@ from failover.state_machine import FailoverStateMachine
 
 
 class FailoverManager(QObject):
-    """Wires PollingService.interface_state_changed to a FailoverStateMachine per pair.
+    """Wires PollingService.interface_polled to a FailoverStateMachine per pair.
 
-    Connect PollingService's signal to handle_interface_state_changed to drive this from
-    live polling data: polling_service.interface_state_changed.connect(manager.handle_interface_state_changed)
+    Connect PollingService.interface_polled (emitted on every poll, not only on change) to
+    handle_interface_state_changed, since the state machine counts consecutive checks:
+    polling_service.interface_polled.connect(manager.handle_interface_state_changed)
 
     Failback (BE16): once a pair's state machine reaches RECOVERING, this class owns the
     hold-down timer / manual-approval policy per pair's failback_mode before calling
