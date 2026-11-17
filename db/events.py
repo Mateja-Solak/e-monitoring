@@ -37,8 +37,14 @@ def list_events(
     since: Optional[datetime] = None,
     until: Optional[datetime] = None,
     limit: Optional[int] = None,
+    after_id: Optional[int] = None,
+    up_to_id: Optional[int] = None,
 ) -> list[Event]:
-    """Read events, newest first, optionally filtered by uredjaj/tip/period."""
+    """Read events, newest first, optionally filtered by uredjaj/tip/period.
+
+    after_id/up_to_id (events.id, exclusive/inclusive) select events written after a
+    previously seen id - used by FE10 notifications to pick up only new events.
+    """
     stmt = select(Event).order_by(Event.ts.desc(), Event.id.desc())
     if device_id is not None:
         stmt = stmt.where(Event.device_id == device_id)
@@ -48,6 +54,10 @@ def list_events(
         stmt = stmt.where(Event.ts >= since)
     if until is not None:
         stmt = stmt.where(Event.ts <= until)
+    if after_id is not None:
+        stmt = stmt.where(Event.id > after_id)
+    if up_to_id is not None:
+        stmt = stmt.where(Event.id <= up_to_id)
     if limit is not None:
         stmt = stmt.limit(limit)
     return list(session.scalars(stmt).all())
