@@ -1,0 +1,42 @@
+R2#terminal length 0
+R2#show cdp entry *
+-------------------------
+Device ID: R1.mtel.ba
+Entry address(es):
+  IP address: 10.0.12.1
+Platform: cisco CSR1000V,  Capabilities: Router IGMP
+Interface: GigabitEthernet2,  Port ID (outgoing port): GigabitEthernet3
+Holdtime : 176 sec
+
+Version :
+Cisco IOS Software [Amsterdam], Virtual XE Software, Version 17.3.5, RELEASE SOFTWARE (fc2)
+
+advertisement version: 2
+Duplex: full
+-------------------------
+Device ID: R1.mtel.ba
+Entry address(es):
+  IP address: 10.0.12.1
+Platform: cisco CSR1000V,  Capabilities: Router IGMP
+Interface: GigabitEthernet4,  Port ID (outgoing port): GigabitEthernet1
+Holdtime : 178 sec
+
+Version :
+Cisco IOS Software [Amsterdam], Virtual XE Software, Version 17.3.5, RELEASE SOFTWARE (fc2)
+
+advertisement version: 2
+Duplex: full
+-------------------------
+Device ID: R3.mtel.ba
+Entry address(es):
+  IP address: 10.0.23.2
+Platform: cisco CSR1000V,  Capabilities: Router IGMP
+Interface: GigabitEthernet3,  Port ID (outgoing port): GigabitEthernet2
+Holdtime : 151 sec
+
+Version :
+Cisco IOS Software [Amsterdam], Virtual XE Software, Version 17.3.5, RELEASE SOFTWARE (fc2)
+
+advertisement version: 2
+Duplex: full
+R2#
