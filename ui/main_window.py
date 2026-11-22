@@ -26,7 +26,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer
 from db.credentials import MasterPasswordError, get_device_credentials
 from db.devices import delete_device, list_devices
 from db.engine import make_engine, make_session_factory
-from db.models import Device, EventLevel, FailoverPair
+from db.models import Credential, Device, EventLevel, FailoverPair
 from discovery.topology import discover_topology, make_db_credential_provider
 from drivers.base import DriverError, DriverNotSupportedError
 from drivers.netconf import NetconfDriver
@@ -53,6 +53,8 @@ TRAY_MESSAGE_MS = 10000
 UNKNOWN_STATUS = "Nepoznato"
 REACHABLE_STATUS = "Dostupan"
 UNREACHABLE_STATUS = "Nedostupan"
+# Uređaj otkriven preko LLDP/CDP za koji korisnik još nije unio kredencijale: ne polla se.
+UNMANAGED_STATUS = "Neupravljan (nema kredencijala)"
 
 
 class MainWindow(QMainWindow):
@@ -260,8 +262,10 @@ class MainWindow(QMainWindow):
         self.device_list.clear()
         with self._session_factory() as session:
             devices = list_devices(session)
+            managed_ids = self._managed_device_ids(session)
             for device in devices:
-                status = self._device_status.get(device.id, UNKNOWN_STATUS)
+                default = UNKNOWN_STATUS if device.id in managed_ids else UNMANAGED_STATUS
+                status = self._device_status.get(device.id, default)
                 item = QListWidgetItem(self._device_item_text(device, status))
                 item.setData(Qt.ItemDataRole.UserRole, device.id)
                 self.device_list.addItem(item)
@@ -270,6 +274,10 @@ class MainWindow(QMainWindow):
         self.set_device_count(self.device_list.count())
         if self._master_password is not None:
             self._start_polling()
+
+    @staticmethod
+    def _managed_device_ids(session) -> set[int]:
+        return {device_id for (device_id,) in session.query(Credential.device_id).all()}
 
     def _item_for_device(self, device_id: int) -> Optional[QListWidgetItem]:
         for row in range(self.device_list.count()):
@@ -358,8 +366,11 @@ class MainWindow(QMainWindow):
             self._start_polling()
 
     def _start_polling(self) -> None:
+        # Samo uređaji s kredencijalima: otkriveni (neupravljani) uređaji bi na svakom
+        # pollu završili kao "nedostupan" i zatrpali log.
         with self._session_factory() as session:
-            device_ids = [device.id for device in list_devices(session)]
+            managed_ids = self._managed_device_ids(session)
+            device_ids = [device.id for device in list_devices(session) if device.id in managed_ids]
 
         if self._polling_service is not None:
             self._polling_service.stop()
@@ -400,11 +411,24 @@ class MainWindow(QMainWindow):
         self._mark_device_status(device_id, REACHABLE_STATUS)
 
     def _on_device_reachable(self, device_id: int) -> None:
+        if self._device_status.get(device_id) == UNREACHABLE_STATUS:
+            self.log_panel.appendPlainText(f"Uređaj {self._device_label(device_id)} ponovo dostupan")
         self._mark_device_status(device_id, REACHABLE_STATUS)
 
     def _on_device_unreachable(self, device_id: int, message: str) -> None:
+        # Poruka samo pri prelazu u "nedostupan", ne na svakom pollu (svakih 5 s).
+        if self._device_status.get(device_id) != UNREACHABLE_STATUS:
+            self.log_panel.appendPlainText(
+                f"Uređaj {self._device_label(device_id)} nedostupan: {message}"
+            )
         self._mark_device_status(device_id, UNREACHABLE_STATUS)
-        self.log_panel.appendPlainText(f"Uređaj {device_id} nedostupan: {message}")
+
+    def _device_label(self, device_id: int) -> str:
+        with self._session_factory() as session:
+            device = session.get(Device, device_id)
+            if device is None:
+                return str(device_id)
+            return device.hostname or device.host
 
     def _mark_device_status(self, device_id: int, status: str) -> None:
         self._device_status[device_id] = status

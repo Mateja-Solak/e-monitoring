@@ -7,7 +7,7 @@ import networkx as nx
 from sqlalchemy.orm import Session
 
 from db.credentials import get_device_credentials
-from db.devices import get_or_create_device
+from db.devices import find_device_for_neighbor, get_or_create_device
 from db.interfaces import save_interfaces
 from db.links import save_links
 from db.models import Device
@@ -78,33 +78,56 @@ def discover_topology(
         if warnings:
             graph.nodes[host]["warnings"] = warnings
 
-        save_links(session, device.id, neighbors)
+        # Management interfejs (onaj čiji je IP adresa uređaja) je spojen na management
+        # switch, ne na susjeda: LLDP/CDP kroz njega vidi sve uređaje u management mreži,
+        # pa bi se na grafu pojavili lažni linkovi preko pravih. Susjede s njega koristimo
+        # samo za otkrivanje uređaja (javljaju management IP), ne kao linkove.
+        mgmt_interfaces = {
+            iface.name
+            for iface in interfaces
+            if iface.ip_address and iface.ip_address.split("/", 1)[0] == host
+        }
+        # Prvo susjedi s management porta: oni javljaju IP preko kojeg se do uređaja
+        # stvarno dolazi, pa se novi uređaj kreira s tim IP-om, a ne s IP-om tranzitnog porta.
+        neighbors = sorted(neighbors, key=lambda n: n.local_interface not in mgmt_interfaces)
+        save_links(session, device.id, [n for n in neighbors if n.local_interface not in mgmt_interfaces])
 
         for neighbor in neighbors:
-            remote_key = neighbor.remote_management_ip or neighbor.remote_hostname
+            remote = find_device_for_neighbor(
+                session, neighbor.remote_hostname, neighbor.remote_management_ip
+            )
+            if remote is None and neighbor.remote_management_ip:
+                remote = get_or_create_device(
+                    session, neighbor.remote_management_ip, hostname=neighbor.remote_hostname
+                )
+            elif remote is not None and neighbor.remote_hostname and not remote.hostname:
+                # Backfills hostname on an already-created row too (e.g. the start device,
+                # whose own hostname only becomes known once a neighbor reports it).
+                remote.hostname = neighbor.remote_hostname
+                session.commit()
+            if remote is not None and remote.id == device.id:
+                continue
+            remote_key = remote.host if remote is not None else neighbor.remote_hostname
+
             if remote_key not in graph:
                 graph.add_node(
                     remote_key,
-                    host=neighbor.remote_management_ip,
-                    hostname=neighbor.remote_hostname,
+                    host=remote.host if remote is not None else None,
+                    hostname=(remote.hostname if remote is not None else None)
+                    or neighbor.remote_hostname,
                     managed=False,
                     status="neupravljan",
                     depth=depth + 1,
                 )
-            if neighbor.remote_management_ip:
-                # Backfills hostname on an already-created row too (e.g. the start device,
-                # whose own hostname only becomes known once a neighbor reports it).
-                get_or_create_device(
-                    session, neighbor.remote_management_ip, hostname=neighbor.remote_hostname
-                )
 
-            graph.add_edge(
-                host,
-                remote_key,
-                local_interface=neighbor.local_interface,
-                remote_interface=neighbor.remote_interface,
-                protocol=neighbor.protocol,
-            )
+            if neighbor.local_interface not in mgmt_interfaces:
+                graph.add_edge(
+                    host,
+                    remote_key,
+                    local_interface=neighbor.local_interface,
+                    remote_interface=neighbor.remote_interface,
+                    protocol=neighbor.protocol,
+                )
 
             if remote_key in visited:
                 continue  # already queued/visited -- avoids duplicates and loops

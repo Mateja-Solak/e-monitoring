@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session, joinedload
 
-from db.models import Device, Interface as InterfaceRow, Link, utcnow
+from db.devices import find_device_for_neighbor
+from db.models import Interface as InterfaceRow, Link, utcnow
 from drivers.base import Neighbor
 
 
@@ -23,8 +24,8 @@ def save_links(session: Session, device_id: int, neighbors: list[Neighbor]) -> l
     """Persist CDP/LLDP neighbor links (BE11) into the links table.
 
     Both sides of a link must already exist as interfaces rows (local device via BE10,
-    remote device identified by hostname and already enumerated too) -- a neighbor whose
-    remote device/interface isn't known yet is skipped rather than failing.
+    remote device resolved by find_device_for_neighbor and already enumerated too) -- a
+    neighbor whose remote device/interface isn't known yet is skipped rather than failing.
     """
     saved: list[Link] = []
     for neighbor in neighbors:
@@ -36,10 +37,10 @@ def save_links(session: Session, device_id: int, neighbors: list[Neighbor]) -> l
         if local_row is None:
             continue
 
-        remote_device = (
-            session.query(Device).filter_by(hostname=neighbor.remote_hostname).one_or_none()
+        remote_device = find_device_for_neighbor(
+            session, neighbor.remote_hostname, neighbor.remote_management_ip
         )
-        if remote_device is None:
+        if remote_device is None or remote_device.id == device_id:
             continue
 
         remote_row = (

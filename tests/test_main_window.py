@@ -149,7 +149,8 @@ def test_deselecting_device_clears_detail_panel(app, session_factory, monkeypatc
 
 def test_selecting_device_starts_polling_when_master_password_known(app, session_factory, monkeypatch):
     with session_factory() as session:
-        create_device(session, host="10.0.0.1", hostname="R1")
+        device = create_device(session, host="10.0.0.1", hostname="R1")
+        set_device_credentials(session, device.id, "admin", "cisco", MASTER_PASSWORD)
 
     window = MainWindow(session_factory=session_factory)
     monkeypatch.setattr(window, "_ensure_master_password", lambda: "master-lozinka")
@@ -160,6 +161,42 @@ def test_selecting_device_starts_polling_when_master_password_known(app, session
         service_cls.return_value.start.assert_called_once()
 
     assert window.polling_status_label.text() == "Polling: aktivan"
+
+
+def test_polling_skips_devices_without_credentials(app, session_factory, monkeypatch):
+    # Uređaji otkriveni preko LLDP/CDP nemaju kredencijale; pollanje bi ih na svakom
+    # ciklusu prijavilo kao nedostupne.
+    with session_factory() as session:
+        managed = create_device(session, host="10.0.0.1", hostname="R1")
+        set_device_credentials(session, managed.id, "admin", "cisco", MASTER_PASSWORD)
+        create_device(session, host="10.0.0.2", hostname="R2.lab.local")
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: "master-lozinka")
+
+    with patch("ui.main_window.PollingService") as service_cls:
+        window.device_list.setCurrentRow(0)
+        device_ids = service_cls.call_args.args[1]
+
+    assert device_ids == [managed.id]
+    assert "Neupravljan" in window.device_list.item(1).text()
+
+
+def test_device_unreachable_is_logged_once_until_reachable_again(app, session_factory, monkeypatch):
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1")
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ensure_master_password", lambda: None)
+
+    for _ in range(3):
+        window._on_device_unreachable(device.id, "timeout")
+    window._on_device_reachable(device.id)
+    window._on_device_unreachable(device.id, "timeout")
+
+    log = window.log_panel.toPlainText()
+    assert log.count("R1 nedostupan") == 2
+    assert log.count("R1 ponovo dostupan") == 1
 
 
 def test_device_reachable_signal_updates_list_status_and_detail(app, session_factory, monkeypatch):
