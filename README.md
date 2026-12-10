@@ -29,9 +29,5 @@ Sistem za monitoring i failover mrežnih uređaja. Projekat je podeljen u module
    pip install -r requirements.txt
    ```
 
-4. Pokreni testove (kad budu dodati):
-   ```bash
-   pytest
-   ```
 
 
