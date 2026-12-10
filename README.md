@@ -2,6 +2,8 @@
 
 Desktop aplikacija za monitoring mrežnih uređaja, automatsko otkrivanje topologije i automatski failover kada primarni link padne. Napravljena u Pythonu sa PySide6 (Qt) desktop interfejsom i podrškom za SSH i NETCONF uređaje (testirano na Cisco IOS-XE).
 
+> Projekat je razvijen u okviru **m:tel ljetnje prakse 2026**.
+
 ## Šta radi
 
 - **Otkrivanje topologije** — BFS pretraga preko LLDP/CDP susjeda, gradi graf uređaja i linkova (`networkx`).
@@ -26,6 +28,7 @@ Desktop aplikacija za monitoring mrežnih uređaja, automatsko otkrivanje topolo
 
 ## Struktura projekta
 
+```
 drivers/      komunikacija sa uređajima (SSH/NETCONF drajveri, auto-detekcija proizvođača/modela)
 discovery/    otkrivanje topologije (BFS preko LLDP/CDP)
 monitoring/   polling servis — periodično čitanje stanja i saobraćaja interfejsa
@@ -34,29 +37,52 @@ db/           SQLAlchemy modeli i pristup bazi (uređaji, interfejsi, linkovi, f
 ui/           PySide6 desktop interfejs (glavni prozor, graf topologije, dijalozi, log)
 tests/        pytest testovi (unit + integracioni test cijelog failover scenarija)
 docs/         dokumentacija laba i rezultati ručnog testiranja
+```
 
 ## Pokretanje projekta
 
 1. Kloniraj repozitorijum:
-   ```bash
+```bash
    git clone https://github.com/Mateja-Solak/e-monitoring.git
    cd e-monitoring
+```
 
 2. Kreiraj i aktiviraj virtuelno okruženje:
-python3 -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
+```bash
+   python3 -m venv venv
+   source venv/bin/activate   # Windows: venv\Scripts\activate
+```
+
 3. Instaliraj zavisnosti:
-pip install -r requirements.txt
+```bash
+   pip install -r requirements.txt
+```
+
 4. Pokreni aplikaciju:
-python3 main.py
+```bash
+   python3 main.py
+```
+
 5. Pokreni testove:
-pytest
+```bash
+   pytest
+```
 
-Konfiguracija
+## Konfiguracija
 
-- Baza se podrazumijevano čuva u OS-specifičnom direktorijumu za podatke aplikacije (preko platformdirromjenljivom okruženja EMON_DB_PATH.- Pri prvom pristupu kredencijalima uređaja, aplikacija traži master lozinku — ona otključava enkriptonje sesije i nikad se ne čuva na disk.- Failover parovi (primarni/sekundarni interfejs, režim failback-a, hold-down vrijeme) se podešavaju ku aplikaciji.TestiranjeProjekat ima preko 30 test fajlova koji pokrivaju drajvere, bazu, state machine i UI komponente, plus _failover_integration.py) koji spaja prave komponente (PollingService → FailoverManager →FailoverStateMachine → events) nad pravom SQLite bazom, uz mock samo na nivou uređaja. Dodatno je urađsa virtuelnim Cisco CSR1000V ruterima — procedura i izmjerena vremena prebacivanja su udocs/failover_test.md.
+- Baza se podrazumijevano čuva u OS-specifičnom direktorijumu za podatke aplikacije (preko `platformdirs`), a putanja se može promijeniti promjenljivom okruženja `EMON_DB_PATH`.
+- Pri prvom pristupu kredencijalima uređaja, aplikacija traži master lozinku — ona otključava enkriptovane lozinke za vrijeme trajanja sesije i nikad se ne čuva na disk.
+- Failover parovi (primarni/sekundarni interfejs, režim failback-a, hold-down vrijeme) se podešavaju kroz dijalog u aplikaciji.
 
-Autori
+## Testiranje
+
+Projekat ima preko 30 test fajlova koji pokrivaju drajvere, bazu, state machine i UI komponente, plus integracioni test (`tests/test_failover_integration.py`) koji spaja prave komponente (`PollingService` → `FailoverManager` → `FailoverStateMachine` → events) nad pravom SQLite bazom, uz mock samo na nivou uređaja.
+
+Dodatno je urađeno ručno testiranje u labu sa virtuelnim Cisco CSR1000V ruterima — procedura i izmjerena vremena prebacivanja su u [`docs/failover_test.md`](docs/failover_test.md).
+
+## Autori
 
 Mateja Šolak · David Trivić
 Elektrotehnički fakultet, Univerzitet u Banjoj Luci
+
+Projekat je nastao tokom **m:tel ljetnje prakse 2026**.
