@@ -433,3 +433,65 @@ def test_apply_failback_propagates_driver_error(app, session_factory):
 
         with pytest.raises(DriverError):
             window._apply_failback(pair)
+
+
+def test_wrong_master_password_is_rejected_and_reprompted(app, session_factory, monkeypatch):
+    """Regresija (GNS3 test 2.14): pogrešna master lozinka se ne kešira."""
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1")
+        set_device_credentials(session, device.id, "admin", "cisco", MASTER_PASSWORD)
+
+    window = MainWindow(session_factory=session_factory)
+    answers = iter(["pogresna", MASTER_PASSWORD])
+    prompts = []
+
+    def fake_ask(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr(window, "_ask_master_password", fake_ask)
+    assert window._ensure_master_password() == MASTER_PASSWORD
+    assert len(prompts) == 2
+    assert "Pogrešna" in prompts[1]
+    assert window._master_password == MASTER_PASSWORD
+
+
+def test_cancelled_master_password_prompt_caches_nothing(app, session_factory, monkeypatch):
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1")
+        set_device_credentials(session, device.id, "admin", "cisco", MASTER_PASSWORD)
+
+    window = MainWindow(session_factory=session_factory)
+    monkeypatch.setattr(window, "_ask_master_password", lambda prompt: None)
+    assert window._ensure_master_password() is None
+    assert window._master_password is None
+
+
+def test_status_of_deleted_device_is_not_kept(app, session_factory, monkeypatch):
+    """Polling signal za upravo obrisan uređaj ne smije ostaviti status za taj id
+    (SQLite ga može ponovo dodijeliti novom uređaju)."""
+    window = MainWindow(session_factory=session_factory)
+    window._on_device_unreachable(999, "uređaj 999 ne postoji u bazi")
+    assert 999 not in window._device_status
+    assert window.log_panel.toPlainText() == ""
+
+
+def test_help_menu_has_about_action(app, session_factory):
+    window = MainWindow(session_factory=session_factory)
+    help_menu = window.menuBar().actions()[2].menu()
+    assert [a.text() for a in help_menu.actions()] == ["&O aplikaciji..."]
+
+
+def test_back_online_message_logged_even_if_interface_signal_arrives_first(app, session_factory):
+    """Na labu: interface_state_changed stiže prije device_reachable, pa se poruka
+    "ponovo dostupan" nikad nije ispisivala."""
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1")
+    window = MainWindow(session_factory=session_factory)
+    window._on_device_unreachable(device.id, "timeout")
+    window._on_polling_activity(device.id, "Gi1", True, True)
+    window._on_device_reachable(device.id)
+    log = window.log_panel.toPlainText()
+    assert "ponovo dostupan" in log
+    assert log.count("ponovo dostupan") == 1
+    assert "Dostupan" in window.device_list.item(0).text()

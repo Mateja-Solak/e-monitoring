@@ -11,10 +11,18 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from PySide6.QtGui import QBrush, QColor
 from sqlalchemy.orm import Session
 
 from db.interfaces import latest_traffic_sample, list_interfaces
 from db.models import Device, Interface, TrafficSample
+from ui.theme import COLORS
+
+STATUS_COLORS = {
+    "Aktivan": COLORS["success"],
+    "Neaktivan": COLORS["danger"],
+    "Administrativno isključen": COLORS["warning"],
+}
 
 COLUMNS = ["Naziv", "Status", "Brzina", "IP adresa", "Saobraćaj"]
 
@@ -53,6 +61,9 @@ class DeviceDetailPanel(QWidget):
         self.table.setHorizontalHeaderLabels(COLUMNS)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.verticalHeader().setVisible(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.setShowGrid(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
 
         layout = QVBoxLayout(self)
@@ -90,4 +101,7 @@ class DeviceDetailPanel(QWidget):
                 _format_traffic(sample),
             ]
             for col, value in enumerate(values):
-                self.table.setItem(row, col, QTableWidgetItem(value))
+                item = QTableWidgetItem(value)
+                if col == 1 and value in STATUS_COLORS:
+                    item.setForeground(QBrush(QColor(STATUS_COLORS[value])))
+                self.table.setItem(row, col, item)

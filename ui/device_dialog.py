@@ -21,14 +21,15 @@ from PySide6.QtWidgets import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from db.credentials import set_device_credentials
+from db.credentials import MasterPasswordError, get_device_credentials, set_device_credentials
 from db.devices import create_device, update_device
-from db.models import Device
+from db.models import Credential, Device
 from drivers.base import DriverError
 from drivers.detect import VENDOR_DRIVER_MAP, detect_device
 from drivers.netconf import NetconfDriver
 from drivers.ssh import SSHDriver
 from ui.manual_selection_dialog import ManualSelectionDialog
+from ui.theme import COLORS
 
 PROTOCOLS = ["SSH", "NETCONF", "RESTCONF"]
 DEFAULT_PORTS = {"SSH": 22, "NETCONF": 830, "RESTCONF": 443}
@@ -53,6 +54,7 @@ class DeviceDialog(QDialog):
         self._session = session
         self._master_password = master_password
         self._device = device
+        self._has_credentials = False
 
         self.setWindowTitle("Izmijeni uređaj" if device else "Dodaj uređaj")
         self._build_ui()
@@ -91,6 +93,7 @@ class DeviceDialog(QDialog):
         self.test_button = QPushButton("Testiraj konekciju")
         self.test_button.clicked.connect(self._on_test_connection)
         self.test_result_label = QLabel("")
+        self.test_result_label.setWordWrap(True)
 
         form = QFormLayout()
         form.addRow("Naziv:", self.name_edit)
@@ -114,7 +117,12 @@ class DeviceDialog(QDialog):
         button_box.accepted.connect(self._on_save)
         button_box.rejected.connect(self.reject)
 
+        self.setMinimumWidth(460)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(10)
+        form.setVerticalSpacing(8)
+        form.setHorizontalSpacing(14)
         layout.addLayout(form)
         layout.addWidget(self.test_button)
         layout.addWidget(self.test_result_label)
@@ -133,9 +141,22 @@ class DeviceDialog(QDialog):
         self.name_edit.setText(device.hostname or "")
         self.ip_edit.setText(device.host)
         self.protocol_combo.setCurrentText(device.protocol)
-        self.port_spin.setValue(
-            device.netconf_port if device.protocol == "NETCONF" else device.ssh_port
+        if device.protocol == "NETCONF":
+            self.port_spin.setValue(device.netconf_port)
+        elif device.protocol == "SSH":
+            self.port_spin.setValue(device.ssh_port)
+        else:  # RESTCONF port se ne čuva u bazi
+            self.port_spin.setValue(DEFAULT_PORTS.get(device.protocol, 443))
+        # Kredencijali: korisničko ime se prikazuje, lozinka ostaje prazna = zadrži postojeću.
+        credential = (
+            self._session.query(Credential).filter_by(device_id=device.id).one_or_none()
+            if device.id is not None
+            else None
         )
+        self._has_credentials = credential is not None
+        if credential is not None:
+            self.username_edit.setText(credential.username)
+            self.password_edit.setPlaceholderText("ostavite prazno za postojeću lozinku")
         if device.vendor or device.model or device.os_version:
             self.manual_radio.setChecked(True)
             self.vendor_edit.setText(device.vendor or "")
@@ -144,7 +165,8 @@ class DeviceDialog(QDialog):
 
     def _show_test_result(self, ok: bool, message: str) -> None:
         self.test_result_label.setText(("✓ " if ok else "✗ ") + message)
-        self.test_result_label.setStyleSheet("color: green;" if ok else "color: red;")
+        color = COLORS["success"] if ok else COLORS["danger"]
+        self.test_result_label.setStyleSheet(f"color: {color}; font-weight: 600;")
 
     def _validated_ip(self) -> Optional[str]:
         ip_text = self.ip_edit.text().strip()
@@ -164,6 +186,13 @@ class DeviceDialog(QDialog):
         port = self.port_spin.value()
         username = self.username_edit.text()
         password = self.password_edit.text()
+        if not password and self._has_credentials:
+            try:
+                existing = get_device_credentials(self._session, self._device.id, self._master_password)
+            except MasterPasswordError as exc:
+                self._show_test_result(False, f"Postojeća lozinka nije dostupna: {exc}")
+                return
+            password = existing[1] if existing else ""
 
         if protocol == "RESTCONF":
             self._show_test_result(False, "RESTCONF konekcija još nije podržana.")
@@ -179,6 +208,10 @@ class DeviceDialog(QDialog):
                     capabilities = driver.get_capabilities()
                 detection_kwargs = {"netconf_capabilities": capabilities}
         except DriverError as exc:
+            if self.auto_radio.isChecked():
+                # Ne ostavljati vendor/model iz prethodnog (uspješnog) testa drugog uređaja.
+                for field in (self.vendor_edit, self.model_edit, self.os_version_edit):
+                    field.clear()
             self._show_test_result(False, str(exc))
             return
 
@@ -215,11 +248,19 @@ class DeviceDialog(QDialog):
         name = self.name_edit.text().strip()
         username = self.username_edit.text().strip()
         password = self.password_edit.text()
-        if not name or not username or not password:
+        keep_password = not password and self._has_credentials
+        if not name or not username or (not password and not keep_password):
             QMessageBox.warning(
                 self, "Nevažeći unos", "Naziv, korisničko ime i lozinka su obavezni."
             )
             return
+        if keep_password:
+            try:
+                existing = get_device_credentials(self._session, self._device.id, self._master_password)
+            except MasterPasswordError as exc:
+                QMessageBox.warning(self, "Nevažeći unos", f"Postojeća lozinka nije dostupna: {exc}")
+                return
+            password = existing[1] if existing else ""
 
         protocol = self.protocol_combo.currentText()
         port = self.port_spin.value()

@@ -194,3 +194,38 @@ def test_restconf_test_connection_is_clearly_unsupported(app, session_factory):
 
         assert dialog.test_result_label.text().startswith("✗")
         assert "RESTCONF" in dialog.test_result_label.text()
+
+
+def test_edit_prefills_username_and_keeps_password_when_left_blank(app, session_factory):
+    from db.credentials import set_device_credentials
+    from db.devices import create_device
+
+    with session_factory() as session:
+        device = create_device(session, host="10.0.0.1", hostname="R1", protocol="NETCONF", netconf_port=830)
+        set_device_credentials(session, device.id, "admin", "cisco", MASTER_PASSWORD)
+
+        dialog = DeviceDialog(session, MASTER_PASSWORD, device=device)
+        assert dialog.username_edit.text() == "admin"
+        assert dialog.password_edit.text() == ""
+
+        dialog.name_edit.setText("R1-novi")
+        with patch("PySide6.QtWidgets.QMessageBox.warning") as warning:
+            dialog._on_save()
+        warning.assert_not_called()
+        assert list_devices(session)[0].hostname == "R1-novi"
+        assert get_device_credentials(session, device.id, MASTER_PASSWORD) == ("admin", "cisco")
+
+
+def test_failed_connection_test_clears_previous_detection(app, session_factory):
+    with session_factory() as session:
+        dialog = DeviceDialog(session, MASTER_PASSWORD)
+        _fill_valid_form(dialog)
+        dialog.vendor_edit.setText("Cisco")
+        dialog.model_edit.setText("CSR1000V")
+        dialog.os_version_edit.setText("17.03.05")
+        with patch("ui.device_dialog.SSHDriver") as ssh_driver_cls:
+            ssh_driver_cls.return_value.__enter__.side_effect = DriverConnectionError("nije dostupan")
+            dialog._on_test_connection()
+        assert dialog.vendor_edit.text() == ""
+        assert dialog.model_edit.text() == ""
+        assert dialog.os_version_edit.text() == ""

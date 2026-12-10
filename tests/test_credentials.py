@@ -103,3 +103,18 @@ def test_get_device_credentials_feed_directly_into_ssh_driver(engine):
     driver = SSHDriver(host="10.0.0.9", username=username, password=password, timeout=5)
     assert driver.username == "admin"
     assert driver.password == "s3cret"
+
+
+def test_verify_master_password(engine):
+    from db.credentials import verify_master_password
+
+    Session = make_session_factory(engine)
+    with Session() as session:
+        # Bez sačuvanih kredencijala svaka (neprazna) lozinka je prihvatljiva - prva postavlja ključ.
+        assert verify_master_password(session, "bilo-sta") is True
+        assert verify_master_password(session, "") is False
+
+        device_id = _make_device(session)
+        set_device_credentials(session, device_id, "admin", "cisco", MASTER_PASSWORD)
+        assert verify_master_password(session, MASTER_PASSWORD) is True
+        assert verify_master_password(session, "pogresna") is False

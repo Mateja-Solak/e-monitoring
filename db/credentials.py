@@ -83,6 +83,25 @@ def get_device_credentials(
     return credential.username, password
 
 
+def verify_master_password(session: Session, master_password: str) -> bool:
+    """True if master_password decrypts the stored credentials (or none are stored yet).
+
+    Checked once when the user enters the master password, so a typo is caught right
+    away instead of being cached: otherwise every poll fails with MasterPasswordError and,
+    worse, credentials saved meanwhile get encrypted with a different key than the rest.
+    """
+    if not master_password:
+        return False
+    credential = session.query(Credential).order_by(Credential.id).first()
+    if credential is None:
+        return True
+    try:
+        _fernet(master_password).decrypt(credential.encrypted_password)
+    except InvalidToken:
+        return False
+    return True
+
+
 def delete_device_credentials(session: Session, device_id: int) -> bool:
     credential = session.query(Credential).filter_by(device_id=device_id).one_or_none()
     if credential is None:

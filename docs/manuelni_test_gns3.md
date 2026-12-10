@@ -35,9 +35,9 @@ python main.py
 
 | # | Korak | Očekivano | Rezultat |
 |---|---|---|---|
-| 1.1 | Pokrenuti `python main.py` | prozor *E-Monitoring* s panelima *Uređaji*, *Detalji uređaja*, *Graf* i *Log* (tabovi *Događaji* i *Poruke*) | |
-| 1.2 | Statusna traka | `Uređaji: 0`, `Polling: zaustavljen` | |
-| 1.3 | Meniji | *Fajl → Postavke obavijesti..., Izlaz*; *Prikaz → Failover parovi...* | |
+| 1.1 | Pokrenuti `python main.py` | maksimizovan prozor *E-Monitoring* (tamna tema) s panelima *Uređaji* i *Graf*, a ispod njih *Detalji i log* (tabovi *Detalji uređaja*, *Događaji* i *Poruke*) | |
+| 1.2 | Zaglavlje (desno) | `Uređaji: 0`, `Polling: zaustavljen` | |
+| 1.3 | Meniji | *Fajl → Postavke obavijesti..., Izlaz*; *Prikaz → Failover parovi...*; *Pomoć → O aplikaciji...* | |
 
 ---
 
@@ -55,10 +55,10 @@ python main.py
 | 2.8 | **Negativno:** pogrešna lozinka za R1, *Testiraj konekciju* | jasna poruka o grešci, aplikacija se ne ruši | |
 | 2.9 | **Negativno:** nepostojeća adresa (npr. `192.168.245.99`) | greška/timeout nakon ~10 s, bez rušenja | |
 | 2.10 | **Ručna detekcija (FE03):** u dijalogu izabrati *Ručna* | otvara se izbor proizvođača i modela; izbor Cisco / CSR1000V se prihvata (učitava se YANG model) | |
-| 2.11 | *Izmijeni* na R3, promijeniti naziv, sačuvati | lista prikazuje novi naziv | |
+| 2.11 | *Izmijeni* na R3, promijeniti naziv, sačuvati (lozinka može ostati prazna) | korisničko ime je popunjeno; lista prikazuje novi naziv, kredencijali ostaju | |
 | 2.12 | *Obriši* na R3, potvrditi, pa ga ponovo dodati | R3 nestane, zatim se vrati | |
 | 2.13 | Zatvoriti i ponovo pokrenuti aplikaciju | uređaji su i dalje tu; pri prvoj akciji opet se traži master lozinka | |
-| 2.14 | **Negativno:** pogrešna master lozinka nakon restarta | poruka o pogrešnoj master lozinci, kredencijali se ne otkrivaju | |
+| 2.14 | **Negativno:** pogrešna master lozinka nakon restarta | dijalog ponovo traži lozinku (*Pogrešna master lozinka. Pokušajte ponovo*); pogrešna lozinka se ne pamti | |
 
 ---
 
@@ -67,7 +67,7 @@ python main.py
 | # | Korak | Očekivano | Rezultat |
 |---|---|---|---|
 | 3.1 | Kliknuti R1 u listi | `Polling: aktivan`; status R1 postaje dostupan | |
-| 3.2 | Panel *Detalji uređaja* | tabela (Naziv, Status, Brzina, IP adresa, Saobraćaj) s Gi1–Gi4, sve `up`, IP adrese iz adresnog plana | |
+| 3.2 | Tab *Detalji uređaja* (otvori se sam pri izboru uređaja) | tabela (Naziv, Status, Brzina, IP adresa, Saobraćaj) s Gi1–Gi4, sve `up`, IP adrese iz adresnog plana | |
 | 3.3 | PC1: `ping 172.16.2.10 -t`, posmatrati 15–20 s | kolona *Saobraćaj* za Gi2 i Gi4 na R1 raste, bez ručnog osvježavanja (polling svakih 5 s) | |
 | 3.4 | R3: `interface Gi1` → `shutdown` (gasi management) | nakon jednog-dva polla R3 postaje nedostupan u listi; tab *Poruke*: `Uređaj ... nedostupan: ...` | |
 | 3.5 | R3: `no shutdown` na Gi1 | R3 ponovo dostupan | |
@@ -110,7 +110,7 @@ python main.py
 
 ## 6. Failover i automatski failback (BE14–BE16, FE06, FE09, FE10)
 
-Ostaviti otvoren prozor *Failover parovi* (osvježava se svake 3 s) i tab *Log → Događaji*.
+Ostaviti otvoren prozor *Failover parovi* (osvježava se svake 3 s) i tab *Detalji i log → Događaji*.
 
 | # | Korak | Očekivano | Rezultat |
 |---|---|---|---|

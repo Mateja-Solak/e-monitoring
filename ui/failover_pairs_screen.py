@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from db.failover_pairs import delete_failover_pair, list_failover_pairs
 from db.models import FailbackMode, FailoverPair, FailoverState
+from ui.event_log_view import to_local
 from ui.failover_pair_dialog import FailoverPairDialog
 
 COLUMNS = [
@@ -70,7 +71,7 @@ class FailoverPairsScreen(QDialog):
         self._on_pairs_changed = on_pairs_changed
         self._row_states: list[FailoverState] = []
         self.setWindowTitle("Failover parovi")
-        self.resize(950, 400)
+        self.resize(1100, 420)
         self._build_ui()
         self.refresh()
 
@@ -86,17 +87,22 @@ class FailoverPairsScreen(QDialog):
     def _build_ui(self) -> None:
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels(COLUMNS)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(COLUMNS.index("Stanje"), QHeaderView.ResizeMode.Stretch)
+        self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.itemSelectionChanged.connect(self._update_button_states)
 
         self.add_button = QPushButton("Dodaj")
+        self.add_button.setProperty("accent", True)
         self.add_button.clicked.connect(self._on_add)
         self.edit_button = QPushButton("Izmijeni")
         self.edit_button.clicked.connect(self._on_edit)
         self.delete_button = QPushButton("Obriši")
+        self.delete_button.setProperty("danger", True)
         self.delete_button.clicked.connect(self._on_delete)
         self.failback_button = QPushButton("Vrati na primarni")
         self.failback_button.clicked.connect(self._on_manual_failback)
@@ -125,7 +131,7 @@ class FailoverPairsScreen(QDialog):
             for row, pair in enumerate(pairs):
                 device_name = pair.device.hostname or pair.device.host
                 changed_at = (
-                    pair.state_changed_at.strftime("%d.%m.%Y %H:%M:%S")
+                    to_local(pair.state_changed_at).strftime("%d.%m.%Y %H:%M:%S")
                     if pair.state_changed_at
                     else "-"
                 )

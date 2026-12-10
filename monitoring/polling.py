@@ -81,10 +81,16 @@ class PollingService(QObject):
 
     def poll_once(self) -> None:
         for device_id in self._device_ids:
+            if self._stop_event.is_set():
+                return
             try:
                 self._poll_device(device_id)
             except (DriverError, MasterPasswordError) as exc:
                 self.device_unreachable.emit(device_id, str(exc))
+            except Exception as exc:  # noqa: BLE001
+                # Neočekivana greška (npr. iz ncclient/paramiko/SQLAlchemy) ne smije ugasiti
+                # polling nit: jedan uređaj se prijavi kao nedostupan, ostali se pollaju dalje.
+                self.device_unreachable.emit(device_id, f"neočekivana greška: {exc}")
 
     def _poll_device(self, device_id: int) -> None:
         with self._session_factory() as session:
