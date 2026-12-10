@@ -239,3 +239,26 @@ def test_interface_polled_is_emitted_on_every_poll_even_without_change(engine):
 
     assert changed == [(device_id, "GigabitEthernet1", True, False)]
     assert polled == [(device_id, "GigabitEthernet1", True, False)] * 3
+
+
+def test_unexpected_exception_does_not_stop_polling_other_devices(engine):
+    """Regresija (GNS3 test 3.4): neočekivana greška na jednom uređaju (ne DriverError)
+    ne smije ugasiti polling nit; uređaj se prijavi nedostupnim, ostali se pollaju."""
+    first = _seed_device(engine, host="10.0.0.1")
+    second = _seed_device(engine, host="10.0.0.2")
+    service = _make_service(engine, [first, second])
+    unreachable, reachable = [], []
+    service.device_unreachable.connect(lambda d, msg: unreachable.append((d, msg)))
+    service.device_reachable.connect(reachable.append)
+
+    def fake_enumerate(host, **_kwargs):
+        if host == "10.0.0.1":
+            raise RuntimeError("ncclient timed out while waiting for an rpc reply.")
+        return [Interface(name="Gi1", admin_status="up", oper_status="up")], []
+
+    with patch("monitoring.polling.enumerate_interfaces", side_effect=fake_enumerate):
+        service.poll_once()
+
+    assert unreachable and unreachable[0][0] == first
+    assert "neočekivana greška" in unreachable[0][1]
+    assert reachable == [second]

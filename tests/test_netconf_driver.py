@@ -126,3 +126,18 @@ def test_disconnect_closes_session_and_is_idempotent(mock_connect):
 
     driver.disconnect()  # second call must not raise
     mock_session.close_session.assert_called_once()
+
+
+@patch("drivers.netconf.manager.connect")
+def test_disconnect_never_raises_when_close_session_times_out(mock_connect):
+    """Regresija (GNS3 test 3.4): uređaj padne usred sesije -> close-session istekne.
+    Ta greška ne smije izaći iz __exit__ i zamijeniti DriverError (to je gasilo polling)."""
+    mock_session = MagicMock()
+    mock_session.get.side_effect = TimeoutExpiredError("rpc timeout")
+    mock_session.close_session.side_effect = TimeoutExpiredError("close timeout")
+    mock_connect.return_value = mock_session
+
+    with pytest.raises(DriverTimeoutError):
+        with make_driver() as driver:
+            driver.get()
+    assert driver._session is None

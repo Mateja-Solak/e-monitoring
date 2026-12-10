@@ -112,9 +112,14 @@ class NetconfDriver(DeviceDriver):
         self._session.timeout = self.timeout
 
     def disconnect(self) -> None:
+        """Close the session, never raising: when the device went away mid-session,
+        close-session itself times out, and that must not replace the original error
+        (or, worse, escape the DriverError handling of the caller and kill polling)."""
         if self._session is not None:
             try:
                 self._session.close_session()
+            except Exception:  # noqa: BLE001 -- best effort, session is dead anyway
+                pass
             finally:
                 self._session = None
 

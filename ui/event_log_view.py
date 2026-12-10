@@ -52,8 +52,8 @@ LEVEL_LABELS = {
 
 # (pozadina, tekst) po nivou; INFO ostaje u boji teme.
 LEVEL_COLORS = {
-    EventLevel.WARNING: ("#fff4d6", "#5c4300"),
-    EventLevel.ERROR: ("#fde2e1", "#8a1c14"),
+    EventLevel.WARNING: ("#3a3222", "#f0c36a"),
+    EventLevel.ERROR: ("#40262a", "#ff8f8a"),
 }
 
 PERIOD_ALL = "all"
@@ -267,6 +267,8 @@ class EventLogWidget(QWidget):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(28)
+        self.table.setShowGrid(False)
         header = self.table.horizontalHeader()
         for col in range(len(COLUMNS) - 1):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)

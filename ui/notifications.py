@@ -40,9 +40,9 @@ LEVEL_RANK = {EventLevel.INFO: 0, EventLevel.WARNING: 1, EventLevel.ERROR: 2}
 
 # (pozadina, tekst, okvir) trake u aplikaciji
 BANNER_COLORS = {
-    EventLevel.INFO: ("#e3f1e6", "#1d5a2c", "#9fcfab"),
-    EventLevel.WARNING: ("#fff4d6", "#5c4300", "#e8c766"),
-    EventLevel.ERROR: ("#fde2e1", "#8a1c14", "#eba39e"),
+    EventLevel.INFO: ("#1f3329", "#8fe0b4", "#2f6b4c"),
+    EventLevel.WARNING: ("#3a3222", "#f3cd7c", "#7a6230"),
+    EventLevel.ERROR: ("#40262a", "#ffa29d", "#8a3a3a"),
 }
 
 SETTINGS_ORG = "E-Monitoring"
@@ -244,8 +244,10 @@ class NotificationBanner(QFrame):
     def show_notification(self, notification: Notification) -> None:
         bg, fg, border = BANNER_COLORS.get(notification.level, BANNER_COLORS[EventLevel.INFO])
         self.setStyleSheet(
-            f"#notificationBanner {{ background: {bg}; border: 1px solid {border}; border-radius: 4px; }}"
-            f"#notificationBanner QLabel, #notificationBanner QToolButton {{ color: {fg}; }}"
+            f"#notificationBanner {{ background: {bg}; border: 1px solid {border}; border-left: 4px solid {fg};"
+            f" border-radius: 8px; }}"
+            f"#notificationBanner QLabel {{ color: {fg}; background: transparent; }}"
+            f"#notificationBanner QToolButton {{ color: {fg}; background: transparent; border: none; }}"
         )
         self.title_label.setText(notification.title)
         self.body_label.setText(notification.body)

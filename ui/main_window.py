@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Optional
 
 from PySide6.QtWidgets import (
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QInputDialog,
@@ -23,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QSettings, Qt, QTimer
 
-from db.credentials import MasterPasswordError, get_device_credentials
+from db.credentials import MasterPasswordError, get_device_credentials, verify_master_password
 from db.devices import delete_device, list_devices
 from db.engine import make_engine, make_session_factory
 from db.models import Credential, Device, EventLevel, FailoverPair
@@ -45,6 +46,7 @@ from ui.notifications import (
     load_notification_settings,
     save_notification_settings,
 )
+from ui.theme import APP_NAME, app_icon, dot_icon, status_color
 from ui.topology_graph_view import TopologyGraphWidget
 
 FAILBACK_TIMER_INTERVAL_MS = 5000
@@ -69,8 +71,9 @@ class MainWindow(QMainWindow):
 
     def __init__(self, session_factory=None, settings: Optional[QSettings] = None) -> None:
         super().__init__()
-        self.setWindowTitle("E-Monitoring")
-        self.resize(1100, 700)
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(app_icon())
+        self.resize(1320, 860)
 
         self._session_factory = session_factory or make_session_factory(make_engine())
         self._master_password: Optional[str] = None
@@ -106,7 +109,18 @@ class MainWindow(QMainWindow):
         failover_pairs_action = view_menu.addAction("&Failover parovi...")
         failover_pairs_action.triggered.connect(self._on_open_failover_pairs)
 
-        menu_bar.addMenu("&Pomoć")
+        help_menu = menu_bar.addMenu("&Pomoć")
+        about_action = help_menu.addAction("&O aplikaciji...")
+        about_action.triggered.connect(self._on_about)
+
+    def _on_about(self) -> None:
+        QMessageBox.about(
+            self,
+            "O aplikaciji",
+            f"<h3>{APP_NAME}</h3>"
+            "<p>Monitoring mrežnih uređaja (SSH/NETCONF), otkrivanje topologije preko "
+            "LLDP/CDP i automatski failover/failback statičkih ruta.</p>",
+        )
 
     def _build_central_widget(self) -> None:
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -115,10 +129,12 @@ class MainWindow(QMainWindow):
         self.device_list.itemSelectionChanged.connect(self._on_device_selected)
 
         self.add_device_button = QPushButton("Dodaj")
+        self.add_device_button.setProperty("accent", True)
         self.add_device_button.clicked.connect(self._on_add_device)
         self.edit_device_button = QPushButton("Izmijeni")
         self.edit_device_button.clicked.connect(self._on_edit_device)
         self.delete_device_button = QPushButton("Obriši")
+        self.delete_device_button.setProperty("danger", True)
         self.delete_device_button.clicked.connect(self._on_delete_device)
 
         device_buttons = QHBoxLayout()
@@ -128,44 +144,82 @@ class MainWindow(QMainWindow):
 
         splitter.addWidget(self._panel("Uređaji", self.device_list, device_buttons))
 
-        middle_splitter = QSplitter(Qt.Orientation.Vertical)
-
-        self.detail_panel = DeviceDetailPanel()
-        middle_splitter.addWidget(self._panel("Detalji uređaja", self.detail_panel))
-
+        # Graf dobija svu visinu gornjeg reda; detalji uređaja su tab u donjem panelu,
+        # jer tri panela jedan ispod drugog ne staju na 1080p ekran (graf bi bio zgnječen).
         self.graph_area = TopologyGraphWidget()
         self.graph_area.deviceSelected.connect(self._on_graph_device_selected)
         self.graph_area.rediscoverRequested.connect(self._on_rediscover_topology)
-        middle_splitter.addWidget(self._panel("Graf", self.graph_area))
+        splitter.addWidget(self._panel("Graf", self.graph_area))
 
-        middle_splitter.setSizes([400, 250])
-        splitter.addWidget(middle_splitter)
+        splitter.setSizes([300, 1000])
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
 
-        splitter.setSizes([250, 850])
-
-        # Log (FE09) ide u donji panel preko cijele širine: tabela događaja iz baze
-        # ima 5 kolona i ne staje u uski bočni panel. "Poruke" zadržava kratke
-        # poruke aplikacije koje se ne pišu u bazu (npr. uređaj nedostupan).
+        # Donji panel preko cijele širine: detalji odabranog uređaja (FE04), log događaja
+        # iz baze (FE09, 5 kolona) i "Poruke" - kratke poruke aplikacije koje se ne pišu
+        # u bazu (npr. uređaj nedostupan).
+        self.detail_panel = DeviceDetailPanel()
         self.event_log = EventLogWidget(self._session_factory)
         self.log_panel = QPlainTextEdit()
         self.log_panel.setReadOnly(True)
         self.log_tabs = QTabWidget()
+        self.log_tabs.addTab(self.detail_panel, "Detalji uređaja")
         self.log_tabs.addTab(self.event_log, "Događaji")
         self.log_tabs.addTab(self.log_panel, "Poruke")
+        self.log_tabs.setCurrentWidget(self.event_log)
 
         root_splitter = QSplitter(Qt.Orientation.Vertical)
         root_splitter.addWidget(splitter)
-        root_splitter.addWidget(self._panel("Log", self.log_tabs))
-        root_splitter.setSizes([420, 280])
+        root_splitter.addWidget(self._panel("Detalji i log", self.log_tabs))
+        root_splitter.setSizes([560, 320])
+        root_splitter.setStretchFactor(0, 1)
+        root_splitter.setStretchFactor(1, 0)
 
         # FE10: upozorenje u aplikaciji iznad svih panela.
         self.notification_banner = NotificationBanner()
         central = QWidget()
         central_layout = QVBoxLayout(central)
         central_layout.setContentsMargins(0, 0, 0, 0)
-        central_layout.addWidget(self.notification_banner)
-        central_layout.addWidget(root_splitter, 1)
+        central_layout.setSpacing(0)
+        central_layout.addWidget(self._build_header())
+        body = QVBoxLayout()
+        body.setContentsMargins(10, 8, 10, 6)
+        body.setSpacing(8)
+        body.addWidget(self.notification_banner)
+        body.addWidget(root_splitter, 1)
+        central_layout.addLayout(body, 1)
         self.setCentralWidget(central)
+
+    def _build_header(self) -> QFrame:
+        header = QFrame()
+        header.setObjectName("headerBar")
+        logo = QLabel()
+        logo.setPixmap(app_icon().pixmap(34, 34))
+        title = QLabel(APP_NAME)
+        title.setObjectName("appTitle")
+        subtitle = QLabel("Monitoring mreže, topologija i failover")
+        subtitle.setObjectName("appSubtitle")
+        titles = QVBoxLayout()
+        titles.setSpacing(0)
+        titles.addWidget(title)
+        titles.addWidget(subtitle)
+
+        # Brojač uređaja i stanje pollinga kao "chip" oznake u zaglavlju.
+        self.device_count_label = QLabel("Uređaji: 0")
+        self.device_count_label.setObjectName("chip")
+        self.polling_status_label = QLabel("Polling: zaustavljen")
+        self.polling_status_label.setObjectName("chip")
+        self.polling_status_label.setProperty("state", "off")
+
+        layout = QHBoxLayout(header)
+        layout.setContentsMargins(16, 10, 16, 10)
+        layout.setSpacing(12)
+        layout.addWidget(logo)
+        layout.addLayout(titles)
+        layout.addStretch(1)
+        layout.addWidget(self.device_count_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.polling_status_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        return header
 
     @staticmethod
     def _panel(title: str, content: QWidget, extra_layout=None) -> QGroupBox:
@@ -177,12 +231,7 @@ class MainWindow(QMainWindow):
         return box
 
     def _build_status_bar(self) -> None:
-        self.device_count_label = QLabel("Uređaji: 0")
-        self.polling_status_label = QLabel("Polling: zaustavljen")
-
-        status_bar = self.statusBar()
-        status_bar.addWidget(self.device_count_label)
-        status_bar.addPermanentWidget(self.polling_status_label)
+        self.statusBar().showMessage("Spremno")
 
     def set_device_count(self, count: int) -> None:
         self.device_count_label.setText(f"Uređaji: {count}")
@@ -190,6 +239,10 @@ class MainWindow(QMainWindow):
     def set_polling_status(self, running: bool) -> None:
         text = "Polling: aktivan" if running else "Polling: zaustavljen"
         self.polling_status_label.setText(text)
+        self.polling_status_label.setProperty("state", "ok" if running else "off")
+        # Ponovo primijeni QSS da se promjena svojstva "state" vidi.
+        self.polling_status_label.style().unpolish(self.polling_status_label)
+        self.polling_status_label.style().polish(self.polling_status_label)
 
     # -- notifications (FE10) ------------------------------------------
 
@@ -267,6 +320,7 @@ class MainWindow(QMainWindow):
                 default = UNKNOWN_STATUS if device.id in managed_ids else UNMANAGED_STATUS
                 status = self._device_status.get(device.id, default)
                 item = QListWidgetItem(self._device_item_text(device, status))
+                item.setIcon(dot_icon(status_color(status)))
                 item.setData(Qt.ItemDataRole.UserRole, device.id)
                 self.device_list.addItem(item)
             self.graph_area.load_topology(session)
@@ -291,18 +345,33 @@ class MainWindow(QMainWindow):
         return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
 
     def _ensure_master_password(self) -> Optional[str]:
+        """Ask for the master password once per session and verify it against the stored
+        credentials before caching it. A wrong password is never cached: it would make
+        every poll fail and encrypt newly saved credentials with a different key."""
         if self._master_password is not None:
             return self._master_password
-        password, ok = QInputDialog.getText(
-            self,
-            "Master lozinka",
-            "Unesite master lozinku za pristup kredencijalima uređaja:",
-            QLineEdit.EchoMode.Password,
-        )
-        if not ok or not password:
+        prompt = "Unesite master lozinku za pristup kredencijalima uređaja:"
+        while True:
+            password = self._ask_master_password(prompt)
+            if not password:
+                return None
+            with self._session_factory() as session:
+                valid = verify_master_password(session, password)
+            if valid:
+                self._master_password = password
+                return password
+            prompt = "Pogrešna master lozinka. Pokušajte ponovo:"
+
+    def _ask_master_password(self, prompt: str) -> Optional[str]:
+        dialog = QInputDialog(self)
+        dialog.setWindowTitle("Master lozinka")
+        dialog.setLabelText(prompt)
+        dialog.setTextEchoMode(QLineEdit.EchoMode.Password)
+        dialog.setOkButtonText("Potvrdi")
+        dialog.setCancelButtonText("Odustani")
+        if dialog.exec() != QInputDialog.DialogCode.Accepted:
             return None
-        self._master_password = password
-        return password
+        return dialog.textValue()
 
     # -- device add/edit/delete (FE02) ----------------------------------
 
@@ -343,6 +412,8 @@ class MainWindow(QMainWindow):
             return
         with self._session_factory() as session:
             delete_device(session, device_id)
+        # SQLite može ponovo dodijeliti isti id novom uređaju: ne smije naslijediti status.
+        self._device_status.pop(device_id, None)
         self.refresh_device_list()
 
     # -- device detail + polling (FE04) ----------------------------------
@@ -353,6 +424,9 @@ class MainWindow(QMainWindow):
         if device_id is None:
             self.detail_panel.clear()
             return
+
+        # Korisnik je izabrao uređaj (u listi ili na grafu): prikaži njegove detalje.
+        self.log_tabs.setCurrentWidget(self.detail_panel)
 
         if self._ensure_master_password() is not None:
             self._ensure_polling_running()
@@ -408,6 +482,11 @@ class MainWindow(QMainWindow):
         self.set_polling_status(True)
 
     def _on_polling_activity(self, device_id: int, *_rest) -> None:
+        if self._device_status.get(device_id) == UNREACHABLE_STATUS:
+            # Signali interfejsa stižu prije device_reachable: prelaz u "dostupan" (i poruka
+            # "ponovo dostupan") mora se obraditi ovdje, inače se poruka nikad ne ispiše.
+            self._on_device_reachable(device_id)
+            return
         self._mark_device_status(device_id, REACHABLE_STATUS)
 
     def _on_device_reachable(self, device_id: int) -> None:
@@ -416,6 +495,9 @@ class MainWindow(QMainWindow):
         self._mark_device_status(device_id, REACHABLE_STATUS)
 
     def _on_device_unreachable(self, device_id: int, message: str) -> None:
+        with self._session_factory() as session:
+            if session.get(Device, device_id) is None:
+                return  # upravo obrisan uređaj, poll je bio u toku
         # Poruka samo pri prelazu u "nedostupan", ne na svakom pollu (svakih 5 s).
         if self._device_status.get(device_id) != UNREACHABLE_STATUS:
             self.log_panel.appendPlainText(
@@ -431,13 +513,16 @@ class MainWindow(QMainWindow):
             return device.hostname or device.host
 
     def _mark_device_status(self, device_id: int, status: str) -> None:
-        self._device_status[device_id] = status
         with self._session_factory() as session:
             device = session.get(Device, device_id)
-            if device is not None:
-                item = self._item_for_device(device_id)
-                if item is not None:
-                    item.setText(self._device_item_text(device, status))
+            if device is None:
+                # Signal iz pollinga za upravo obrisan uređaj (poll je bio u toku).
+                return
+            self._device_status[device_id] = status
+            item = self._item_for_device(device_id)
+            if item is not None:
+                item.setText(self._device_item_text(device, status))
+                item.setIcon(dot_icon(status_color(status)))
             self.graph_area.update_live_state(session)
             if device_id == self._selected_device_id_for_detail:
                 self.detail_panel.load_device(session, device_id, status=status)
