@@ -5,7 +5,7 @@ from typing import Optional
 
 import networkx as nx
 from PySide6.QtCore import Qt, QRectF, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPen, QTransform
 from PySide6.QtWidgets import (
     QGraphicsItem,
     QGraphicsLineItem,
@@ -26,14 +26,39 @@ from db.interfaces import latest_traffic_sample
 from db.links import list_all_links
 from db.models import FailoverPair, FailoverState
 from db.models import Interface as InterfaceRow
+from ui.theme import COLORS
 
 NODE_RADIUS = 24
 LAYOUT_SCALE = 220.0
+MAX_FIT_SCALE = 1.2
+MIN_NODE_SPACING_PX = 110
+LABEL_BELOW_PX = 30  # visina naziva ispod čvora
 
-UP_COLOR = QColor("#2e9e3f")
-DOWN_COLOR = QColor("#d6342c")
-FAILOVER_ACTIVE_COLOR = QColor("#f28c28")
-UNKNOWN_COLOR = QColor("#9e9e9e")
+UP_COLOR = QColor(COLORS["success"])
+DOWN_COLOR = QColor(COLORS["danger"])
+FAILOVER_ACTIVE_COLOR = QColor(COLORS["orange"])
+UNKNOWN_COLOR = QColor(COLORS["unknown"])
+
+NODE_FILL = QColor(COLORS["accent"])
+NODE_BORDER = QColor("#a9c4fa")
+LABEL_COLOR = QColor(COLORS["text_strong"])
+PORT_LABEL_COLOR = QColor(COLORS["text_muted"])
+TRAFFIC_LABEL_COLOR = QColor(COLORS["warning"])
+
+
+def _short_ifname(name: str) -> str:
+    """"GigabitEthernet2" -> "Gi2", da oznake na ivicama ne prekrivaju graf."""
+    for long, short in (("GigabitEthernet", "Gi"), ("FastEthernet", "Fa"), ("TenGigabitEthernet", "Te"),
+                        ("Ethernet", "Eth")):
+        if name.startswith(long):
+            return short + name[len(long):]
+    return name
+
+
+def _center_on_pos(item: QGraphicsSimpleTextItem) -> None:
+    """Centrira tekst (stalne veličine u pikselima) na njegovu poziciju u sceni."""
+    rect = item.boundingRect()
+    item.setTransform(QTransform.fromTranslate(-rect.width() / 2, -rect.height() / 2))
 
 
 class _DeviceNode(QGraphicsObject):
@@ -50,24 +75,45 @@ class _DeviceNode(QGraphicsObject):
             QGraphicsItem.GraphicsItemFlag.ItemIsMovable
             | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
             | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges
+            # Čvor i naziv imaju stalnu veličinu u pikselima; zoom/uklapanje mijenja samo
+            # razmak između čvorova, pa nazivi ostaju čitljivi i u niskom panelu.
+            | QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations
         )
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setZValue(1)
 
     def boundingRect(self) -> QRectF:
-        return QRectF(-NODE_RADIUS - 40, -NODE_RADIUS, NODE_RADIUS * 2 + 80, NODE_RADIUS * 2 + 20)
+        return QRectF(-NODE_RADIUS - 60, -NODE_RADIUS - 4, NODE_RADIUS * 2 + 120, NODE_RADIUS * 2 + 34)
 
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: D401
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QBrush(QColor("#4c8bf5")))
-        painter.setPen(QPen(QColor("#1b3a73"), 2))
+        selected = self.isSelected()
+        if selected:
+            painter.setPen(QPen(QColor(COLORS["accent"]), 6))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QRectF(-NODE_RADIUS - 4, -NODE_RADIUS - 4, NODE_RADIUS * 2 + 8, NODE_RADIUS * 2 + 8))
+        painter.setBrush(QBrush(NODE_FILL))
+        painter.setPen(QPen(NODE_BORDER, 2))
         painter.drawEllipse(QRectF(-NODE_RADIUS, -NODE_RADIUS, NODE_RADIUS * 2, NODE_RADIUS * 2))
-        painter.setPen(QPen(QColor("#202020")))
-        painter.drawText(
-            QRectF(-NODE_RADIUS - 40, NODE_RADIUS + 2, NODE_RADIUS * 2 + 80, 16),
-            Qt.AlignmentFlag.AlignCenter,
-            self._label,
-        )
+        # ikonica rutera: dvije strelice unutar kruga
+        painter.setPen(QPen(QColor("#ffffff"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        r = NODE_RADIUS * 0.45
+        painter.drawLine(int(-r), -4, int(r), -4)
+        painter.drawLine(int(r) - 5, -9, int(r), -4)
+        painter.drawLine(int(-r), 4, int(r), 4)
+        painter.drawLine(int(-r) + 5, 9, int(-r), 4)
+        font = QFont(painter.font())
+        font.setPointSizeF(11)
+        font.setBold(True)
+        painter.setFont(font)
+        # naziv na tamnoj "pilulici", da se čita i kad preko njega prolazi ivica
+        text_w = QFontMetricsF(font).horizontalAdvance(self._label) + 14
+        pill = QRectF(-text_w / 2, NODE_RADIUS + 5, text_w, 22)
+        painter.setPen(QPen(QColor(COLORS["border_strong"]), 1))
+        painter.setBrush(QBrush(QColor(COLORS["bg_panel"])))
+        painter.drawRoundedRect(pill, 6, 6)
+        painter.setPen(QPen(LABEL_COLOR))
+        painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, self._label)
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
@@ -106,9 +152,19 @@ class _LinkEdge(QGraphicsLineItem):
         self._apply_color(UNKNOWN_COLOR)
         self._node_a = node_a
         self._node_b = node_b
-        self._text_a = QGraphicsSimpleTextItem(name_a, self)
-        self._text_b = QGraphicsSimpleTextItem(name_b, self)
+        self._text_a = QGraphicsSimpleTextItem(_short_ifname(name_a), self)
+        self._text_b = QGraphicsSimpleTextItem(_short_ifname(name_b), self)
         self._traffic_label = QGraphicsSimpleTextItem("", self)
+        port_font = QFont()
+        port_font.setPointSizeF(9.5)
+        for text_item in (self._text_a, self._text_b):
+            text_item.setBrush(QBrush(PORT_LABEL_COLOR))
+            text_item.setFont(port_font)
+        self._traffic_label.setBrush(QBrush(TRAFFIC_LABEL_COLOR))
+        self._traffic_label.setFont(port_font)
+        for text_item in (self._text_a, self._text_b, self._traffic_label):
+            text_item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+            _center_on_pos(text_item)
         node_a.moved.connect(self.update_position)
         node_b.moved.connect(self.update_position)
         self.update_position()
@@ -117,9 +173,9 @@ class _LinkEdge(QGraphicsLineItem):
         a = self._node_a.pos()
         b = self._node_b.pos()
         self.setLine(a.x(), a.y(), b.x(), b.y())
-        self._text_a.setPos(a.x() + (b.x() - a.x()) * 0.2, a.y() + (b.y() - a.y()) * 0.2)
-        self._text_b.setPos(a.x() + (b.x() - a.x()) * 0.8, a.y() + (b.y() - a.y()) * 0.8)
-        self._traffic_label.setPos(a.x() + (b.x() - a.x()) * 0.5, a.y() + (b.y() - a.y()) * 0.5 - 14)
+        self._text_a.setPos(a.x() + (b.x() - a.x()) * 0.3, a.y() + (b.y() - a.y()) * 0.3)
+        self._text_b.setPos(a.x() + (b.x() - a.x()) * 0.7, a.y() + (b.y() - a.y()) * 0.7)
+        self._traffic_label.setPos(a.x() + (b.x() - a.x()) * 0.5, a.y() + (b.y() - a.y()) * 0.5)
 
     def refresh(self, session: Session, secondary_active_interface_ids: set[int]) -> None:
         iface_a = session.get(InterfaceRow, self.a_interface_id)
@@ -163,22 +219,37 @@ class _LinkEdge(QGraphicsLineItem):
         if color == self._current_color:
             return
         self._current_color = color
-        self.setPen(QPen(color, 3))
+        pen = QPen(color, 4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        pen.setCosmetic(True)  # debljina u pikselima, ne zavisi od zooma
+        self.setPen(pen)
 
     def _apply_traffic_text(self, text: str) -> None:
         if text == self._current_traffic_text:
             return
         self._current_traffic_text = text
-        self._traffic_label.setText(text)
+        # Bez saobraćaja (0.0/0.0) oznaka samo zatrpava graf.
+        idle = text.startswith("↓0.0 ↑0.0")
+        self._traffic_label.setText("" if idle else text)
+        _center_on_pos(self._traffic_label)
 
 
 class _GraphView(QGraphicsView):
     """Zoom (kolutić miša) i pomjeranje platna (klik+drag po praznom prostoru); čvorovi se
     pomjeraju odvojeno preko ItemIsMovable, pa ne otima drag platna (FE05)."""
 
-    def __init__(self, scene: QGraphicsScene) -> None:
+    def __init__(self, scene: QGraphicsScene, on_resize=None) -> None:
         super().__init__(scene)
+        self._on_resize = on_resize
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        # Pomjeranje je prevlačenjem praznog prostora, skrol trake samo smetaju.
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._on_resize is not None:
+            self._on_resize()
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
         self._panning = False
         self._pan_start = None
@@ -231,20 +302,31 @@ class TopologyGraphWidget(QWidget):
         super().__init__(parent)
 
         self._scene = QGraphicsScene(self)
-        self._view = _GraphView(self._scene)
+        self._view = _GraphView(self._scene, on_resize=self._fit_to_contents)
+        self._view.setMinimumHeight(220)
         self._nodes: dict[int, _DeviceNode] = {}
         self._edges: dict[int, _LinkEdge] = {}
 
         self.rediscover_button = QPushButton("Ponovo otkrij topologiju")
+        self.rediscover_button.setProperty("accent", True)
         self.rediscover_button.clicked.connect(self.rediscoverRequested.emit)
         self.status_label = QLabel("Nema podataka o topologiji.")
+        legend = QLabel(
+            f'<span style="color:{UP_COLOR.name()}">━</span> aktivan&nbsp;&nbsp;'
+            f'<span style="color:{DOWN_COLOR.name()}">━</span> pao&nbsp;&nbsp;'
+            f'<span style="color:{FAILOVER_ACTIVE_COLOR.name()}">━</span> sekundarni put&nbsp;&nbsp;'
+            f'<span style="color:{UNKNOWN_COLOR.name()}">━</span> nepoznato'
+        )
+        legend.setObjectName("appSubtitle")
 
         toolbar = QHBoxLayout()
         toolbar.addWidget(self.rediscover_button)
         toolbar.addWidget(self.status_label)
         toolbar.addStretch()
+        toolbar.addWidget(legend)
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(toolbar)
         layout.addWidget(self._view)
 
@@ -337,11 +419,43 @@ class TopologyGraphWidget(QWidget):
             edge.refresh(session, secondary_active_ids)
 
     def _fit_to_contents(self) -> None:
+        """Skalira razmake između čvorova da graf stane u panel. Čvorovi i oznake imaju
+        stalnu veličinu u pikselima, pa se margine računaju u pikselima, a ne u sceni."""
         if not self._nodes:
             return
-        bounds = self._scene.itemsBoundingRect().adjusted(-60, -60, 60, 60)
-        self._view.setSceneRect(bounds)
-        self._view.fitInView(bounds, Qt.AspectRatioMode.KeepAspectRatio)
+        xs = [node.pos().x() for node in self._nodes.values()]
+        ys = [node.pos().y() for node in self._nodes.values()]
+        bounds = QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+        viewport = self._view.viewport().size()
+        margin_x, margin_y = 80, 50  # pola širine naziva / visina čvora+naziva, u pikselima
+        avail_w = max(viewport.width() - 2 * margin_x, 40)
+        avail_h = max(viewport.height() - 2 * margin_y, 40)
+        scale_w = avail_w / bounds.width() if bounds.width() > 0 else MAX_FIT_SCALE
+        scale_h = avail_h / bounds.height() if bounds.height() > 0 else MAX_FIT_SCALE
+        scale = min(scale_w, scale_h, MAX_FIT_SCALE)
+        # Čvorovi su stalne veličine: u premalom panelu se ne smiju preklopiti. Tada graf
+        # ostaje veći od panela, a ostatak se vidi prevlačenjem ili točkićem.
+        positions = [node.pos() for node in self._nodes.values()]
+        min_dist = min(
+            (
+                math.hypot(a.x() - b.x(), a.y() - b.y())
+                for i, a in enumerate(positions)
+                for b in positions[i + 1:]
+            ),
+            default=0.0,
+        )
+        if min_dist > 0:
+            scale = max(scale, MIN_NODE_SPACING_PX / min_dist)
+        self._view.resetTransform()
+        self._view.scale(scale, scale)
+        pad = QRectF(bounds).adjusted(
+            -viewport.width() / scale, -viewport.height() / scale,
+            viewport.width() / scale, viewport.height() / scale,
+        )
+        self._view.setSceneRect(pad)
+        # Naziv je ispod čvora: centar malo naviše, da donji naziv ne bude odsječen.
+        center = bounds.center()
+        self._view.centerOn(center.x(), center.y() + LABEL_BELOW_PX / 2 / scale)
 
     def node_count(self) -> int:
         return len(self._nodes)

@@ -201,3 +201,11 @@ def test_state_transition_updates_state_changed_at(engine):
         after = session.get(FailoverPair, pair_id).state_changed_at
 
     assert after >= before
+
+
+def test_provjera_plural():
+    from failover.state_machine import _provjera
+
+    assert _provjera(3) == "3 provjere"
+    assert _provjera(5) == "5 provjera"
+    assert _provjera(12) == "12 provjera"

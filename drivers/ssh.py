@@ -61,6 +61,8 @@ class SSHDriver(DeviceDriver):
         if self._session is not None:
             try:
                 self._session.disconnect()
+            except Exception:  # noqa: BLE001 -- best effort, isto kao NetconfDriver.disconnect
+                pass
             finally:
                 self._session = None
 

@@ -229,3 +229,18 @@ def test_manual_failback_failure_shows_warning(app, session_factory):
         question.return_value = QMessageBox.StandardButton.Yes
         screen._on_manual_failback()
         warning.assert_called_once()
+
+
+def test_state_changed_at_is_shown_in_local_time(app, session_factory):
+    """Regresija: state_changed_at je u bazi UTC, a prikazuje se lokalno (kao u logu)."""
+    from datetime import datetime, timezone
+
+    pair_id = _seed_pair(session_factory)
+    utc = datetime(2026, 12, 10, 10, 3, 35, tzinfo=timezone.utc)
+    with session_factory() as session:
+        session.get(FailoverPair, pair_id).state_changed_at = utc
+        session.commit()
+
+    screen = _make_screen(session_factory)
+    expected = utc.astimezone().strftime("%d.%m.%Y %H:%M:%S")
+    assert screen.table.item(0, 6).text() == expected

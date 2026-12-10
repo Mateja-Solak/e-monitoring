@@ -9,6 +9,13 @@ from db.models import EventLevel, EventType, FailoverPair, FailoverState, utcnow
 from drivers.base import DriverError
 
 
+def _provjera(n: int) -> str:
+    """Broj provjera u genitivu (iza "nakon"): 1-4 -> "provjere", 5+ -> "provjera"."""
+    if n % 10 in (1, 2, 3, 4) and not 11 <= n % 100 <= 14:
+        return f"{n} provjere"
+    return f"{n} provjera"
+
+
 class FailoverStateMachine:
     """Per-failover-pair state machine: NORMAL -> PRIMARY_DOWN -> FAILED_OVER -> RECOVERING.
 
@@ -75,7 +82,7 @@ class FailoverStateMachine:
                 FailoverState.PRIMARY_DOWN,
                 EventType.LINK_DOWN,
                 EventLevel.WARNING,
-                f"primarni interfejs potvrđeno dole nakon {self._fail_count} provjera",
+                f"primarni interfejs potvrđeno dole nakon {_provjera(self._fail_count)}",
             )
             self._attempt_failover()
 
@@ -120,7 +127,7 @@ class FailoverStateMachine:
                 FailoverState.RECOVERING,
                 EventType.LINK_UP,
                 EventLevel.INFO,
-                f"primarni stabilan {self._recover_count} provjera, spreman za failback",
+                f"primarni stabilan tokom {_provjera(self._recover_count)}, spreman za failback",
             )
 
     def _handle_recovering(self, is_up: bool) -> None:
